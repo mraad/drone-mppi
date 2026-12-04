@@ -138,3 +138,7 @@ When it would pay off: at about **K ≥ 20 000**, or if the noise moved onto the
 - The noise smoothing is a fixed AR(1) filter (0.9). Real systems often use colored noise or spline-parameterized controls.
 - There is no control-effort term in the cost. Full MPPI adds `λ·uᵀΣ⁻¹ε`, which matters when controls are expensive. It is omitted here to keep the cost readable.
 - Collision is a circle test per step. A fast drone can tunnel through a thin pillar between two steps. The pillars here are large compared with ~0.4 m of travel per step.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
