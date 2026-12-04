@@ -58,6 +58,7 @@
 <p>A drone flies through a field of pillars to a goal. Each control step, the controller imagines many possible futures. It scores each future, weights it, and averages the futures into one plan.</p>
 <p>The user controls the temperature <b>λ</b> (lambda). λ sets how strongly the best futures win the average. The demo shows how a high λ makes the drone fly into a pillar.</p>
 <p>The application is vanilla JavaScript. It runs from the local disk in a browser, with no server. An optional backend runs the rollouts in WebAssembly.</p>
+<p>Live demo: <a href="https://mraad.github.io/drone-mppi/">mraad.github.io/drone-mppi</a>. Source code: <a href="https://github.com/mraad/drone-mppi">github.com/mraad/drone-mppi</a>.</p>
 
 <figure>
   <img src="images/lambda-1.png" width="600" style="max-width:100%;height:auto" alt="Canvas view. The quadcopter drone is at the left. A green pillar is in the center, a green goal ring at the right. A thick blue plan curves below the pillar toward the goal.">
@@ -169,6 +170,7 @@ p &larr; p + v &middot; dt</code></pre>
 
 <h2 id="installation">5. Installation</h2>
 <h3>5.1 Run the demo</h3>
+<p>To run the demo without a download, open the <a href="https://mraad.github.io/drone-mppi/">live demo</a>. To run it from the local disk, do these steps:</p>
 <ol>
   <li>Open the folder <code>drone-mppi</code>.</li>
   <li>Double-click <code>index.html</code>.</li>
@@ -391,7 +393,7 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td><code>test.js</code></td><td>Node tests</td></tr>
   <tr><td><code>package.json</code></td><td>Scripts <code>build</code> and <code>test</code>. Development dependency <code>wabt</code>.</td></tr>
   <tr><td><code>README.md</code></td><td>Markdown write-up</td></tr>
-  <tr><td><code>docs/index.html</code></td><td>This document</td></tr>
+  <tr><td><code>docs/index.html</code></td><td>This document. GitHub Pages serves the repository root, so the app is at the site root and this document is at <code>/docs/</code>.</td></tr>
 </table>
 
 <h3>14.2 Commands</h3>

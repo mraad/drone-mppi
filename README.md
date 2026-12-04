@@ -4,9 +4,12 @@ A 2D overhead demo of **Model Predictive Path Integral (MPPI)** control. A point
 
 It is plain JavaScript and runs from disk. No server and no build step are needed to run it.
 
+**Live demo:** https://mraad.github.io/drone-mppi/  
+**Documentation:** https://mraad.github.io/drone-mppi/docs/
+
 ## Run it
 
-Open `index.html` in a browser by double-clicking it. That's all.
+Open the live demo, or open `index.html` from a clone by double-clicking it. That's all.
 
 To check the logic:
 
