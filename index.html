@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MPPI drone in a forest</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; background: #f4f4f1; color: #222; display: flex; gap: 20px; flex-wrap: wrap; align-items: flex-start; }
+  canvas { background: #e9eee4; border: 1px solid #bbb; cursor: crosshair; }
+  #side { width: 360px; }
+  label { display: block; margin: 10px 0 2px; font-weight: 600; }
+  input[type=range] { width: 100%; }
+  .val { font-weight: 400; color: #555; }
+  button, select { margin: 6px 4px 0 0; padding: 4px 10px; }
+  #stats { font: 12px ui-monospace, monospace; background: #fff; border: 1px solid #ccc; padding: 8px; margin-top: 12px; white-space: pre; }
+  #essbar { height: 8px; background: #ddd; margin-top: 4px; } #essfill { height: 100%; background: #c0392b; width: 0; }
+  details { margin-top: 12px; } p { margin: 6px 0; line-height: 1.4; }
+</style>
+</head>
+<body>
+<canvas id="c" width="640" height="640" aria-label="Overhead view: drone, pillars, goal and sampled futures"></canvas>
+<div id="side">
+  <div>
+    <select id="scenario" aria-label="Scenario">
+      <option value="dead">Pillar dead ahead</option>
+      <option value="forest">Forest</option>
+    </select>
+    <button id="reset">Reset</button> <button id="pause">Pause</button> <button id="newForest">New forest</button>
+  </div>
+
+  <label for="lambda">λ temperature <span class="val" id="lambdaV"></span></label>
+  <input id="lambda" type="range" min="-2" max="7" step="0.05" value="0">
+
+  <label for="samples">Samples K <span class="val" id="samplesV"></span></label>
+  <input id="samples" type="range" min="100" max="20000" step="100" value="1000">
+
+  <label for="sigma">Noise σ (m/s²) <span class="val" id="sigmaV"></span></label>
+  <input id="sigma" type="range" min="0.5" max="10" step="0.5" value="5">
+
+  <label for="backend">Rollout backend</label>
+  <select id="backend"><option value="js">JavaScript</option><option value="wasm">WebAssembly</option></select>
+
+  <label for="drawn">Futures drawn <span class="val" id="drawnV"></span></label>
+  <input id="drawn" type="range" min="0" max="300" step="10" value="120">
+
+  <div id="stats"></div>
+  <div title="log ESS / log K">Effective sample size (log scale: empty = best future wins, full = equal votes)<div id="essbar"><div id="essfill"></div></div></div>
+
+  <details open>
+    <summary>How to use</summary>
+    <p>Click an empty spot to plant a pillar. Click a pillar to remove it. Shift+click moves the goal.</p>
+    <p>Faint lines are sampled futures. The darker a line, the more vote it gets. The thick blue line is the averaged plan. Red lines crashed into something.</p>
+    <p>Try "Pillar dead ahead". The drone starts at 12 m/s and cannot stop in time, so it must swerve. At λ = 1 it commits to one side at once.</p>
+    <p>At λ = 100 to 1000, press Pause, then Reset, to see the first frame. You see two fans of safe futures, left and right, and the blue average between them. Warm-starting breaks the tie over the next steps, but the goal pull is lost.</p>
+    <p>At λ = 10⁴ or above, crashing futures vote too. The average is nearly "do nothing", and the drone coasts into the pillar.</p>
+    <p>See README.md for the full write-up.</p>
+  </details>
+</div>
+
+<script src="kernel.wasm.js"></script>
+<script src="mppi.js"></script>
+<script>
+const M = MPPI, cv = document.getElementById('c'), g = cv.getContext('2d');
+const S = cv.width / M.W; // pixels per metre
+const $ = (id) => document.getElementById(id);
+const b64 = globalThis.MPPI_WASM_B64;
+const backends = { js: M.rolloutJS, wasm: M.makeWasmRollout(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))) };
+
+let env, tr, s, P, paused = false, crashes = 0, goals = 0, flash = 0, forestSeed = 1, last = null, acc = 0, stats = null;
+
+function load() {
+  env = $('scenario').value === 'dead' ? M.deadAhead() : M.forest(forestSeed);
+  tr = M.packTrees(env.trees);
+  restart();
+}
+function restart() { s = { ...env.start }; P = M.createPlanner(42); plan(); }  // plan once so a paused reset still shows futures
+
+function opts() {
+  return { K: +$('samples').value, sigma: +$('sigma').value, lambda: 10 ** +$('lambda').value, rollout: backends[$('backend').value] };
+}
+
+function plan() {
+  stats = M.mppiStep(P, s, env, tr, opts());
+  stats.plan = P.U.slice();     // keep the plan we fly, for drawing, before it shifts
+  stats.from = { ...s };
+}
+function control() {
+  plan();
+  M.applyAndShift(P, s);
+  const out = M.outcome(s, env);
+  if (out === 'crash') { crashes++; flash = 20; restart(); }
+  else if (out === 'goal') { goals++; flash = -20; restart(); }
+}
+
+function frame(t) {
+  // Fixed 50 ms control rate so the sim runs in real time; at most one step per frame, so slow steps slow the sim instead of piling up.
+  if (last !== null && !paused) { acc += Math.min(t - last, M.DT * 1000); while (acc >= M.DT * 1000) { acc -= M.DT * 1000; control(); } }
+  last = t;
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function path(pts) { g.beginPath(); g.moveTo(pts[0] * S, pts[1] * S); for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i] * S, pts[i + 1] * S); g.stroke(); }
+
+function draw() {
+  g.clearRect(0, 0, cv.width, cv.height);
+  if (flash) { g.fillStyle = flash > 0 ? 'rgba(220,40,40,0.25)' : 'rgba(40,180,80,0.25)'; g.fillRect(0, 0, cv.width, cv.height); flash -= Math.sign(flash); }
+  // goal
+  g.strokeStyle = '#2a8a3a'; g.lineWidth = 3; g.beginPath(); g.arc(env.goal.x * S, env.goal.y * S, M.GOAL_R * S, 0, 7); g.stroke();
+  // pillars / trees
+  for (const t of env.trees) {
+    g.fillStyle = '#3d6b35'; g.beginPath(); g.arc(t.x * S, t.y * S, t.r * S, 0, 7); g.fill();
+    g.fillStyle = '#5c8f4e'; g.beginPath(); g.arc(t.x * S - t.r * S * 0.25, t.y * S - t.r * S * 0.25, t.r * S * 0.5, 0, 7); g.fill();
+  }
+  if (stats) {
+    const { V, w, K } = P, n = M.T * 2, drawn = Math.min(+$('drawn').value, K);
+    const wmax = w[stats.best];  // the cheapest future has the largest weight
+    g.lineWidth = 1;
+    // Draw the first `drawn` samples: samples are independent of each other, so they are a fair random subset.
+    for (let k = 0; k < drawn; k++) {
+      const ctrl = V.subarray(k * n, k * n + n), pts = M.trace(stats.from, ctrl);
+      const hit = P.costs[k] >= M.HIT, a = 0.06 + 0.9 * (w[k] / wmax);
+      g.strokeStyle = hit ? `rgba(200,40,40,${0.05 + 0.3 * (w[k] / wmax)})` : `rgba(30,30,30,${a})`;
+      path(pts);
+    }
+    g.strokeStyle = '#d68a00'; g.lineWidth = 2; path(M.trace(stats.from, V.subarray(stats.best * n, stats.best * n + n)));
+    g.strokeStyle = '#1f5fd1'; g.lineWidth = 4; path(M.trace(stats.from, stats.plan));
+  }
+  // velocity line, then the drone on top
+  g.strokeStyle = '#111'; g.lineWidth = 2; g.beginPath(); g.moveTo(s.x * S, s.y * S); g.lineTo((s.x + s.vx * 0.3) * S, (s.y + s.vy * 0.3) * S); g.stroke();
+  drawDrone();
+  showStats();
+}
+
+// Quadcopter skeleton: body, four diagonal arms, four rotors. Drawn at 2x the collision radius DRONE_R so it is readable.
+let heading = 0;
+function drawDrone() {
+  if (Math.hypot(s.vx, s.vy) > 0.2) heading = Math.atan2(s.vy, s.vx);  // keep the last heading when nearly still
+  const R = 2 * M.DRONE_R * S, rot = R * 0.32, arm = R - rot;
+  g.save(); g.translate(s.x * S, s.y * S); g.rotate(heading);
+  g.strokeStyle = '#111'; g.lineWidth = 2;
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + i * Math.PI / 2, x = arm * Math.cos(a), y = arm * Math.sin(a);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(x, y); g.stroke();
+    g.fillStyle = 'rgba(120,120,120,0.35)'; g.beginPath(); g.arc(x, y, rot, 0, 7); g.fill();
+    g.lineWidth = 1.5; g.stroke(); g.lineWidth = 2;
+  }
+  g.fillStyle = '#111'; g.fillRect(-R * 0.4, -R * 0.25, R * 0.8, R * 0.5);  // body, long axis = heading
+  g.fillStyle = '#e03c31'; g.fillRect(R * 0.28, -R * 0.12, R * 0.12, R * 0.24);  // red nose marks the front
+  g.restore();
+}
+
+function showStats() {
+  const o = opts();
+  $('lambdaV').textContent = o.lambda < 10 ? o.lambda.toPrecision(2) : o.lambda.toExponential(1);
+  $('samplesV').textContent = o.K; $('sigmaV').textContent = o.sigma; $('drawnV').textContent = $('drawn').value;
+  if (!stats) return;
+  $('stats').textContent =
+    `goals ${goals}   crashes ${crashes}\n` +
+    `speed ${Math.hypot(s.vx, s.vy).toFixed(1)} m/s\n` +
+    `best cost ${stats.cmin.toFixed(1)}\n` +
+    `ESS ${stats.ess.toFixed(1)} of ${o.K}\n` +
+    `time per iteration (${$('backend').value}):\n` +
+    `  noise    ${stats.noiseMs.toFixed(2)} ms\n` +
+    `  rollout  ${stats.rolloutMs.toFixed(2)} ms\n` +
+    `  weights+average ${stats.avgMs.toFixed(2)} ms`;
+  $('essfill').style.width = (100 * Math.log(stats.ess) / Math.log(o.K)) + '%';  // log scale: ESS 1..K
+}
+
+cv.addEventListener('click', (e) => {
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / S, y = (e.clientY - r.top) / S;
+  if (e.shiftKey) { env.goal = { x, y }; return; }
+  const i = env.trees.findIndex((t) => Math.hypot(t.x - x, t.y - y) < t.r);
+  if (i >= 0) env.trees.splice(i, 1); else env.trees.push({ x, y, r: 0.6 });
+  tr = M.packTrees(env.trees);
+});
+$('scenario').onchange = load;
+$('reset').onclick = restart;
+$('newForest').onclick = () => { forestSeed++; $('scenario').value = 'forest'; load(); };
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Play' : 'Pause'; };
+
+load();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

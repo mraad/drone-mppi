@@ -1,0 +1,4 @@
+node_modules/
+.claude/
+tasks/
+.DS_Store

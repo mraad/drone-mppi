@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MPPI drone demo: technical documentation</title>
+<style>
+  :root { --fg: #1d1d1d; --bg: #fdfdfb; --muted: #5a5a5a; --line: #c9c9c4; --code: #f1f1ec; --warn: #fff3d6; --warnline: #d9a400; --link: #1a56c4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6e6e3; --bg: #1b1c1e; --muted: #a5a5a0; --line: #45464a; --code: #26272a; --warn: #3a3220; --warnline: #c99a1a; --link: #8ab4ff; }
+  }
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); max-width: 900px; margin: 0 auto; padding: 24px 20px 60px; }
+  a { color: var(--link); }
+  h1 { margin-bottom: 4px; } h2 { margin-top: 40px; border-bottom: 1px solid var(--line); padding-bottom: 4px; } h3 { margin-top: 26px; }
+  code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.9em; }
+  code { background: var(--code); padding: 1px 4px; border-radius: 3px; }
+  pre { background: var(--code); padding: 10px 12px; overflow-x: auto; border-radius: 4px; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95em; }
+  th, td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--code); }
+  figure { margin: 18px 0; } figcaption { color: var(--muted); font-size: 0.9em; margin-top: 4px; }
+  .warning, .caution { background: var(--warn); border-left: 4px solid var(--warnline); padding: 8px 12px; }
+  .meta { color: var(--muted); }
+  nav ol { columns: 2; }
+  svg text { fill: var(--fg); font: 13px system-ui, sans-serif; }
+  svg .box { fill: var(--code); stroke: var(--line); }
+  svg .arrow { stroke: var(--muted); fill: none; marker-end: url(#head); }
+</style>
+</head>
+<body>
+
+<h1>MPPI drone demo: technical documentation</h1>
+<p class="meta">Last updated: 2026-12-04. Project folder: <code>drone-mppi</code>.</p>
+
+<nav>
+<h2 id="contents">Contents</h2>
+<ol>
+  <li><a href="#overview">Overview</a></li>
+  <li><a href="#algorithm">The MPPI algorithm</a></li>
+  <li><a href="#architecture">Architecture</a></li>
+  <li><a href="#requirements">Requirements</a></li>
+  <li><a href="#installation">Installation</a></li>
+  <li><a href="#usage">Usage</a></li>
+  <li><a href="#configuration">Configuration</a></li>
+  <li><a href="#results">Results</a></li>
+  <li><a href="#wasm">WebAssembly backend</a></li>
+  <li><a href="#gpu">GPU decision</a></li>
+  <li><a href="#testing">Tests</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#limitations">Limitations and next steps</a></li>
+  <li><a href="#reference">Reference</a></li>
+</ol>
+</nav>
+
+<h2 id="overview">1. Overview</h2>
+<p>This project is a 2D overhead demo of <b>MPPI</b> (Model Predictive Path Integral) control. MPPI is a controller that plans by sampling. It does not use gradients or a solver.</p>
+<p>A drone flies through a field of pillars to a goal. Each control step, the controller imagines many possible futures. It scores each future, weights it, and averages the futures into one plan.</p>
+<p>The user controls the temperature <b>λ</b> (lambda). λ sets how strongly the best futures win the average. The demo shows how a high λ makes the drone fly into a pillar.</p>
+<p>The application is vanilla JavaScript. It runs from the local disk in a browser, with no server. An optional backend runs the rollouts in WebAssembly.</p>
+
+<figure>
+  <img src="images/lambda-1.png" width="600" style="max-width:100%;height:auto" alt="Canvas view. The quadcopter drone is at the left. A green pillar is in the center, a green goal ring at the right. A thick blue plan curves below the pillar toward the goal.">
+  <figcaption>Figure 1. λ = 1, first planning step. The thick blue line is the plan. It already passes below the pillar.</figcaption>
+</figure>
+
+<h2 id="algorithm">2. The MPPI algorithm</h2>
+<p>Each step below matches a numbered comment in <code>mppiStep()</code> in <code>mppi.js</code>.</p>
+
+<h3>2.1 Model</h3>
+<p>The drone is a point mass. The state is position and velocity: <code>(x, y, vx, vy)</code>, in metres and m/s. The control is acceleration <code>(ax, ay)</code>, in m/s². The controller clamps each acceleration to ±10 m/s².</p>
+<p>The model uses semi-implicit Euler integration with a time step <code>dt</code> of 0.05 s:</p>
+<pre><code>v &larr; v + a &middot; dt
+p &larr; p + v &middot; dt</code></pre>
+
+<h3>2.2 One iteration</h3>
+<ol>
+  <li><b>Plan.</b> The plan <code>U</code> holds 30 accelerations. 30 steps of 0.05 s give a horizon of 1.5 s. The plan starts at zero.</li>
+  <li><b>Noise.</b> The controller makes K noise sequences, one per sample. Each noise value has a standard deviation σ per step and per axis.</li>
+  <li><b>Rollout.</b> The controller simulates each perturbed control sequence <code>V<sub>k</sub> = clamp(U + &epsilon;<sub>k</sub>)</code> through the model. This gives K futures.</li>
+  <li><b>Cost.</b> The controller adds a cost for each step of each future (see <a href="#cost">2.3</a>).</li>
+  <li><b>Weights.</b> The controller turns each cost into a weight: <code>w<sub>k</sub> = exp(-(c<sub>k</sub> - c<sub>min</sub>) / &lambda;)</code>. Then it normalizes the weights so that they sum to 1.</li>
+  <li><b>Average.</b> The new plan is the weighted average: <code>U &larr; &Sigma; w<sub>k</sub> V<sub>k</sub></code>. This is equal to the old plan plus the weighted average of the noise.</li>
+  <li><b>Receding horizon.</b> The drone flies only the first step of the plan. The controller moves the plan forward by one step and sets the last step to zero. The next iteration starts from this plan. This is a <b>warm start</b>.</li>
+</ol>
+<p>Steps 3 and 4 are independent for each sample. Thus the work can run in parallel.</p>
+
+<h3 id="cost">2.3 Cost function</h3>
+<table>
+  <tr><th>Term</th><th>Value per step</th><th>Effect</th></tr>
+  <tr><td>Distance to goal</td><td>Euclidean distance, m</td><td>Pulls the drone toward the goal. Typical values: 1 to 15.</td></tr>
+  <tr><td>Pillar contact</td><td>1000 (<code>HIT</code>)</td><td>Added for each step where the drone centre is closer than pillar radius + 0.3 m.</td></tr>
+  <tr><td>Off the map</td><td>1000 (<code>HIT</code>)</td><td>Added for each step outside the 20 m &times; 20 m map.</td></tr>
+</table>
+<p>The collision cost is large but finite. Thus futures that all crash still have an order. A future that crashes later costs less.</p>
+
+<h3>2.4 Why the code subtracts the minimum cost</h3>
+<p>The subtraction of <code>c<sub>min</sub></code> cancels during normalization, so it does not change the weights. It keeps the best weight at exactly 1.</p>
+<p>Without it, a small λ makes every weight 0. For example, at λ = 0.01 and a best cost of 244, <code>exp(-24 400)</code> is 0 in floating point. The normalization then divides 0 by 0, and the plan becomes NaN. A test examines this case (see <a href="#testing">Tests</a>).</p>
+
+<h3>2.5 Smooth noise</h3>
+<p>The noise is smooth in time. It is an AR(1) process (a first-order auto-regressive filter):</p>
+<pre><code>&epsilon;<sub>t</sub> = 0.9 &middot; &epsilon;<sub>t-1</sub> + sqrt(1 - 0.9&sup2;) &middot; &sigma; &middot; n,   n ~ N(0, 1)</code></pre>
+<p>The standard deviation stays σ. With white noise (independent values per step), the random pushes in one future mostly cancel. In the 12 m/s test case, no white-noise future of 1000 missed the pillar. With smooth noise, about 10% of the futures miss it, split evenly between left and right.</p>
+
+<h3>2.6 Effective sample size</h3>
+<p>The <b>effective sample size</b> (ESS) is <code>1 / &Sigma; w<sub>k</sub>&sup2;</code>. It shows how many futures have a real vote. ESS &asymp; 1 means that the best future wins. ESS &asymp; K means that all futures have an equal vote.</p>
+
+<h2 id="architecture">3. Architecture</h2>
+<p>The project has three runtime files. <code>index.html</code> loads two classic scripts, then runs the user interface.</p>
+
+<figure>
+<svg viewBox="0 0 760 300" width="600" style="max-width:100%;height:auto" role="img" aria-label="Data flow: the user interface sends options to mppiStep in mppi.js. mppiStep makes noise, calls the JS or WASM rollout, computes weights and the average, and returns the plan. applyAndShift moves the drone. outcome checks for crash or goal. draw renders the canvas.">
+  <defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#888"/></marker></defs>
+  <rect class="box" x="10" y="20" width="150" height="60" rx="6"/><text x="22" y="45">index.html</text><text x="22" y="65">sliders, canvas</text>
+  <rect class="box" x="230" y="10" width="300" height="200" rx="6"/><text x="242" y="32">mppi.js: mppiStep()</text>
+  <rect class="box" x="250" y="45" width="120" height="34" rx="4"/><text x="262" y="67">1-2 noise</text>
+  <rect class="box" x="250" y="95" width="120" height="34" rx="4"/><text x="262" y="117">3-4 rollout</text>
+  <rect class="box" x="250" y="145" width="120" height="34" rx="4"/><text x="262" y="167">5-6 weights, avg</text>
+  <rect class="box" x="400" y="80" width="115" height="34" rx="4"/><text x="410" y="102">rolloutJS</text>
+  <rect class="box" x="400" y="125" width="115" height="34" rx="4"/><text x="410" y="147">kernel.wat</text>
+  <rect class="box" x="580" y="20" width="170" height="60" rx="6"/><text x="592" y="45">kernel.wasm.js</text><text x="592" y="65">base64 bytes</text>
+  <rect class="box" x="230" y="235" width="140" height="50" rx="6"/><text x="242" y="257">7 applyAndShift</text><text x="242" y="275">state update</text>
+  <rect class="box" x="400" y="235" width="130" height="50" rx="6"/><text x="412" y="265">outcome()</text>
+  <rect class="box" x="10" y="235" width="150" height="50" rx="6"/><text x="22" y="265">draw()</text>
+  <path class="arrow" d="M160,50 L248,60"/>
+  <path class="arrow" d="M310,79 L310,93"/>
+  <path class="arrow" d="M310,129 L310,143"/>
+  <path class="arrow" d="M370,110 L398,98"/>
+  <path class="arrow" d="M370,114 L398,140"/>
+  <path class="arrow" d="M640,80 L515,135"/>
+  <path class="arrow" d="M300,179 L300,233"/>
+  <path class="arrow" d="M370,260 L398,260"/>
+  <path class="arrow" d="M230,262 L162,262"/>
+  <path class="arrow" d="M85,235 L85,82"/>
+</svg>
+<figcaption>Figure 2. Data flow for one control step. The rollout uses JavaScript or WebAssembly. Both give identical costs.</figcaption>
+</figure>
+
+<h3>3.1 Components</h3>
+<table>
+  <tr><th>Component</th><th>File</th><th>Job</th></tr>
+  <tr><td>User interface</td><td><code>index.html</code></td><td>Reads the sliders. Runs the control loop at 20 Hz. Draws the canvas and the statistics.</td></tr>
+  <tr><td>MPPI core</td><td><code>mppi.js</code></td><td>Model, cost, noise, weights, plan update, scenarios. It has no DOM code. The page and Node both load it.</td></tr>
+  <tr><td>JS rollout</td><td><code>rolloutJS()</code> in <code>mppi.js</code></td><td>Simulates K futures and writes K costs.</td></tr>
+  <tr><td>WASM rollout</td><td><code>kernel.wat</code></td><td>The same rollout in hand-written WebAssembly text. It mirrors <code>rolloutJS()</code> operation for operation.</td></tr>
+  <tr><td>WASM loader</td><td><code>makeWasmRollout()</code> in <code>mppi.js</code></td><td>Copies trees and controls into WASM memory, calls the kernel, reads the costs back.</td></tr>
+  <tr><td>Build script</td><td><code>build-wasm.js</code></td><td>Assembles <code>kernel.wat</code> into <code>kernel.wasm.js</code>.</td></tr>
+  <tr><td>Tests</td><td><code>test.js</code></td><td>Six Node tests (see <a href="#testing">Tests</a>).</td></tr>
+</table>
+
+<h3>3.2 Why it runs from file://</h3>
+<ul>
+  <li>Browsers block ES modules on <code>file://</code>. Thus the page uses classic <code>&lt;script src&gt;</code> tags. <code>mppi.js</code> sets <code>globalThis.MPPI</code>, and sets <code>module.exports</code> for Node.</li>
+  <li>Browsers block <code>fetch()</code> of a <code>.wasm</code> file on <code>file://</code>. Thus the build puts the WASM bytes into <code>kernel.wasm.js</code> as a base64 string. The page decodes it with <code>atob()</code>.</li>
+</ul>
+
+<h3>3.3 Control loop timing</h3>
+<p>The page runs one control step per 50 ms of real time. Each animation frame adds the elapsed time to an accumulator. The accumulator adds at most 50 ms per frame. Thus a frame runs at most one control step. If a step takes longer than 50 ms, the simulation runs slower than real time.</p>
+
+<h2 id="requirements">4. Requirements</h2>
+<table>
+  <tr><th>Use</th><th>Requirement</th><th>Version used for this document</th></tr>
+  <tr><td>Run the demo</td><td>A browser with WebAssembly and canvas support</td><td>Google Chrome (headless, for screenshots)</td></tr>
+  <tr><td>Run the tests</td><td>Node.js with <code>node:test</code> and global <code>performance</code></td><td>Node v26.14.0</td></tr>
+  <tr><td>Rebuild the WASM kernel</td><td>npm package <code>wabt</code></td><td>1.0.39 (pinned in <code>package.json</code>)</td></tr>
+</table>
+<p>The demo needs no server, no network, and no npm packages to run.</p>
+
+<h2 id="installation">5. Installation</h2>
+<h3>5.1 Run the demo</h3>
+<ol>
+  <li>Open the folder <code>drone-mppi</code>.</li>
+  <li>Double-click <code>index.html</code>.</li>
+</ol>
+<p>The page opens in the default browser. The drone starts to fly at once.</p>
+
+<h3>5.2 Run the tests</h3>
+<ol>
+  <li>Open a terminal in the project folder.</li>
+  <li>Run the tests:
+<pre><code>npm test</code></pre></li>
+</ol>
+<p>The output shows <code>pass 6</code> and <code>fail 0</code>.</p>
+
+<h3>5.3 Rebuild the WASM kernel</h3>
+<p>Do this only after you change <code>kernel.wat</code>. The project includes a built <code>kernel.wasm.js</code>.</p>
+<ol>
+  <li>Install the build tool:
+<pre><code>npm install</code></pre></li>
+  <li>Assemble the kernel:
+<pre><code>npm run build</code></pre></li>
+  <li>Make sure that the output shows the byte count, for example <code>kernel.wasm.js: 376 bytes of wasm</code>.</li>
+  <li>Run <code>npm test</code>. The bit-identical test must pass.</li>
+</ol>
+<p class="caution">Do not edit <code>kernel.wasm.js</code> by hand. The build overwrites it.</p>
+
+<h2 id="usage">6. Usage</h2>
+<h3>6.1 Screen</h3>
+<table>
+  <tr><th>Item on the canvas</th><th>Meaning</th></tr>
+  <tr><td>Quadcopter frame</td><td>The drone, seen from above. It has a rectangular body, four arms, and four rotor circles. The red nose points in the direction of flight.</td></tr>
+  <tr><td>Short black line from the drone</td><td>Velocity. Length = distance flown in 0.3 s.</td></tr>
+  <tr><td>Green discs</td><td>Pillars (trees)</td></tr>
+  <tr><td>Green ring</td><td>Goal. Radius 0.5 m.</td></tr>
+  <tr><td>Grey lines</td><td>Sampled futures. A darker line has a larger weight.</td></tr>
+  <tr><td>Red lines</td><td>Sampled futures that hit a pillar or left the map</td></tr>
+  <tr><td>Orange line</td><td>The future with the lowest cost</td></tr>
+  <tr><td>Thick blue line</td><td>The new plan (the weighted average)</td></tr>
+  <tr><td>Red flash / green flash</td><td>Crash / goal reached. Then the drone goes back to the start.</td></tr>
+</table>
+<p>The page draws the drone at 2 times its collision radius, so that the frame is easy to see. The collision test uses a circle with radius 0.3 m (<code>DRONE_R</code>) at the drone centre. Thus the drawing can touch a pillar before a crash occurs.</p>
+
+<h3>6.2 Mouse actions</h3>
+<table>
+  <tr><th>Action</th><th>Result</th></tr>
+  <tr><td>Click an empty point</td><td>Adds a pillar with radius 0.6 m</td></tr>
+  <tr><td>Click a pillar</td><td>Removes the pillar</td></tr>
+  <tr><td>Shift + click</td><td>Moves the goal to that point</td></tr>
+</table>
+
+<h3>6.3 Buttons</h3>
+<table>
+  <tr><th>Button</th><th>Result</th></tr>
+  <tr><td>Scenario list</td><td>Selects "Pillar dead ahead" or "Forest". The drone goes back to the start.</td></tr>
+  <tr><td>Reset</td><td>Puts the drone at the start and clears the plan. The pillars you added stay.</td></tr>
+  <tr><td>Pause / Play</td><td>Stops or starts the simulation</td></tr>
+  <tr><td>New forest</td><td>Makes a new random forest with the next seed</td></tr>
+</table>
+
+<h3>6.4 Procedure: see the effect of λ</h3>
+<ol>
+  <li>Select the scenario "Pillar dead ahead".</li>
+  <li>Set λ to 1.</li>
+  <li>Watch the drone. It goes around the pillar and reaches the goal.</li>
+  <li>Set λ to about 300.</li>
+  <li>Click Pause.</li>
+  <li>Click Reset.</li>
+  <li>Examine the canvas. Two groups of grey futures go left and right. The blue plan points between them, at the pillar.</li>
+  <li>Click Play. The drone swerves to one side but does not reach the goal.</li>
+  <li>Set λ to 10<sup>5</sup>.</li>
+  <li>Watch the drone. It flies into the pillar.</li>
+</ol>
+
+<figure>
+  <img src="images/lambda-300.png" width="600" style="max-width:100%;height:auto" alt="Canvas view at lambda 300. Black futures fan out above and below the pillar. Red futures pass through it. The blue plan goes almost straight into the pillar.">
+  <figcaption>Figure 3. λ = 300, first planning step. Safe futures pass on both sides. Their average, the blue plan, points at the pillar.</figcaption>
+</figure>
+
+<figure>
+  <img src="images/lambda-1e5.png" width="600" style="max-width:100%;height:auto" alt="Canvas view at lambda 100000. Many red futures pass through the pillar. The blue plan is a straight line through the pillar to the goal.">
+  <figcaption>Figure 4. λ = 10<sup>5</sup>. All futures have almost the same weight, crashed futures too. The plan stays straight.</figcaption>
+</figure>
+
+<h2 id="configuration">7. Configuration</h2>
+<h3>7.1 Page controls</h3>
+<table>
+  <tr><th>Control</th><th>Type</th><th>Range</th><th>Default</th><th>Effect</th></tr>
+  <tr><td>λ temperature</td><td>Log slider</td><td>0.01 to 10<sup>7</sup></td><td>1</td><td>Low: the best futures win. High: all futures have an equal vote.</td></tr>
+  <tr><td>Samples K</td><td>Slider, step 100</td><td>100 to 20 000</td><td>1000</td><td>Number of futures per step</td></tr>
+  <tr><td>Noise σ</td><td>Slider, step 0.5</td><td>0.5 to 10 m/s²</td><td>5</td><td>Standard deviation of the noise</td></tr>
+  <tr><td>Rollout backend</td><td>List</td><td>JavaScript, WebAssembly</td><td>JavaScript</td><td>Selects the rollout code. The result is identical.</td></tr>
+  <tr><td>Futures drawn</td><td>Slider, step 10</td><td>0 to 300</td><td>120</td><td>Number of sampled futures on the canvas. It does not change the control.</td></tr>
+</table>
+
+<h3>7.2 Constants in mppi.js</h3>
+<p>To change a constant, edit <code>mppi.js</code> and reload the page. If you change <code>W</code>, <code>H</code>, <code>DT</code>, <code>T</code> or <code>HIT</code>, the WASM kernel gets the new value as an argument. No rebuild is necessary.</p>
+<table>
+  <tr><th>Name</th><th>Type</th><th>Default</th><th>Effect</th></tr>
+  <tr><td><code>W</code>, <code>H</code></td><td>number</td><td>20, 20 m</td><td>Map size. Outside the map counts as a crash.</td></tr>
+  <tr><td><code>DT</code></td><td>number</td><td>0.05 s</td><td>Model time step and control period</td></tr>
+  <tr><td><code>T</code></td><td>integer</td><td>30</td><td>Steps in the plan. Horizon = <code>T &middot; DT</code> = 1.5 s.</td></tr>
+  <tr><td><code>DRONE_R</code></td><td>number</td><td>0.3 m</td><td>Drone radius. Added to each pillar radius for collisions.</td></tr>
+  <tr><td><code>GOAL_R</code></td><td>number</td><td>0.5 m</td><td>Distance to the goal that counts as reached. Also the radius of the goal ring.</td></tr>
+  <tr><td><code>A_MAX</code></td><td>number</td><td>10 m/s²</td><td>Acceleration limit per axis</td></tr>
+  <tr><td><code>HIT</code></td><td>number</td><td>1000</td><td>Cost per step inside a pillar or off the map</td></tr>
+  <tr><td><code>SMOOTH</code></td><td>number</td><td>0.9</td><td>Noise correlation between steps. 0 gives white noise.</td></tr>
+</table>
+
+<h3>7.3 Scenarios</h3>
+<table>
+  <tr><th>Scenario</th><th>Start</th><th>Goal</th><th>Pillars</th></tr>
+  <tr><td>Pillar dead ahead (<code>deadAhead()</code>)</td><td>(2, 10) m, velocity 12 m/s toward the goal</td><td>(18, 10) m</td><td>One pillar at (10, 10) m, radius 1.2 m</td></tr>
+  <tr><td>Forest (<code>forest(seed)</code>)</td><td>(1.5, 10) m, at rest</td><td>(18.5, 10) m</td><td>28 random pillars, radius 0.4 to 1.0 m, at least 0.9 m clearance between them</td></tr>
+</table>
+<p>In "Pillar dead ahead", the drone cannot brake in time. At 10 m/s², a stop from 12 m/s needs 12² / (2 &middot; 10) = 7.2 m. The pillar edge (with the drone radius) is 6.5 m away. Thus the drone must swerve or crash.</p>
+
+<figure>
+  <img src="images/forest.png" width="600" style="max-width:100%;height:auto" alt="Canvas view of the forest scenario. About 28 green pillars of different sizes. The quadcopter drone is at the left edge. Faint futures fan out from the drone. A blue plan goes up and to the right.">
+  <figcaption>Figure 5. Forest scenario, seed 1, near the start. Grey futures go in all directions. The blue plan is their weighted average for this step.</figcaption>
+</figure>
+
+<h2 id="results">8. Results</h2>
+<h3>8.1 Effect of λ on the dead-ahead scenario</h3>
+<p>Conditions: K = 1000, σ = 5 m/s², planner seeds 1 to 5, at most 300 steps (15 s). One step is 0.05 s.</p>
+<table>
+  <tr><th>λ</th><th>Result</th><th>Cause</th></tr>
+  <tr><td>0.01 to 1</td><td>Goal in about 1.5 s, all seeds</td><td>A few futures have almost all the weight. The drone selects one side at once.</td></tr>
+  <tr><td>10 to 30</td><td>Goal in 1.7 to 2.3 s</td><td>The average is softer but still selects a side.</td></tr>
+  <tr><td>100 to 1000</td><td>No crash. No goal in 15 s.</td><td>Crashed futures have no weight. The goal term is small relative to λ, so the goal pull averages away.</td></tr>
+  <tr><td>3000</td><td>Crash in 4 of 5 seeds</td><td>λ is larger than a few collision steps. Crashed futures start to get weight.</td></tr>
+  <tr><td>&ge; 10 000</td><td>Crash at about 0.55 s, all seeds</td><td>All futures have almost equal weight. The noise averages to about 0, so the plan stays straight.</td></tr>
+</table>
+
+<h3>8.2 Left and right futures</h3>
+<p>At λ = 300, about 50 safe futures pass on each side of the pillar. In one iteration, their average points at the pillar (Figure 3).</p>
+<p>The drone did not crash at λ = 100 to 1000 in any seed. The split is never exactly equal. The plan moves a little toward the larger group. The warm start keeps this plan, so the next samples move further to that side. The drone has about 10 iterations before impact, which is enough for this to win.</p>
+<p>The crash at high λ has a different cause. Crashed futures get almost the same weight as safe futures. The average is then close to "no control".</p>
+
+<h3>8.3 Speed</h3>
+<p>Conditions: Node v26.14.0 (V8 engine), Apple arm64, forest seed 1 (28 pillars). Times are milliseconds per iteration.</p>
+<table>
+  <tr><th>K</th><th>Rollout, JS (ms)</th><th>Rollout, WASM (ms)</th><th>Full iteration, JS backend (ms)</th></tr>
+  <tr><td>1 000</td><td>0.81</td><td>0.42</td><td>2.4 to 2.6</td></tr>
+  <tr><td>5 000</td><td>4.23</td><td>1.96</td><td>14.0</td></tr>
+  <tr><td>20 000</td><td>16.8</td><td>8.0</td><td>57</td></tr>
+</table>
+<p>The noise generation takes more time than the rollout. It uses <code>log</code>, <code>sqrt</code>, <code>sin</code> and <code>cos</code> (Box-Muller method). The page shows the time for noise, rollout, and weights + average in the statistics box.</p>
+
+<h2 id="wasm">9. WebAssembly backend</h2>
+<p>The kernel in <code>kernel.wat</code> does the rollout and the cost. JavaScript still makes the noise and does the weights and the average.</p>
+<h3>9.1 Memory layout</h3>
+<p>All values are 64-bit floats (f64).</p>
+<table>
+  <tr><th>Byte offset</th><th>Content</th><th>Size</th></tr>
+  <tr><td>0</td><td>Pillars: <code>cx, cy, rr</code> for each pillar, where <code>rr = (r + DRONE_R)&sup2;</code></td><td>24 bytes per pillar</td></tr>
+  <tr><td>65 536 (<code>CTRL</code>)</td><td>Controls: <code>ax, ay</code> for each step of each sample</td><td>K &middot; T &middot; 16 bytes</td></tr>
+  <tr><td><code>CTRL + K &middot; T &middot; 16</code></td><td>Output costs</td><td>K &middot; 8 bytes</td></tr>
+</table>
+<p>The loader grows the WASM memory when K increases. It makes a new <code>Float64Array</code> view on each call, because a memory grow detaches the old views.</p>
+<p class="caution">Do not add more than 2730 pillars when you use the WASM backend. The pillar region ends at byte 65 536, and more pillars overwrite the controls.</p>
+
+<h3>9.2 Bit-identical results</h3>
+<p>The kernel uses the same operations in the same order as <code>rolloutJS()</code>: add, subtract, multiply, square root, and compare. IEEE 754 rounds these operations exactly in both engines. Thus the costs are identical, bit for bit. A test compares 2000 random control sequences in a 28-pillar forest.</p>
+
+<h3>9.3 Effect</h3>
+<p>The WASM rollout is about 2 times faster than the JS rollout. But the rollout is about one third of an iteration. At K = 1000, WASM saves about 0.4 ms of about 2.5 ms. At the default settings, both backends fit in the 50 ms control period.</p>
+
+<h2 id="gpu">10. GPU decision</h2>
+<p>The project does not use the GPU. The reasons:</p>
+<ul>
+  <li>At K = 1000, one iteration takes about 2.5 ms on the CPU. A WebGPU dispatch with <code>mapAsync</code> read-back adds its own delay and makes the control loop asynchronous. This delay is not measured in this project.</li>
+  <li>WGSL (the WebGPU shader language) has no f64 type. The bit-identical test would not be possible.</li>
+  <li>A GPU path adds a second language and buffer management.</li>
+</ul>
+<p>A GPU path can be useful at about K &ge; 20 000. It must also make the noise on the GPU, because the noise is the largest cost.</p>
+
+<h2 id="testing">11. Tests</h2>
+<p>Run <code>npm test</code>. The tests use <code>node:test</code> and <code>node:assert</code>. The planner seed is 1, K = 1000, σ = 5.</p>
+<table>
+  <tr><th>Test</th><th>What it examines</th></tr>
+  <tr><td>low lambda</td><td>At λ = 1, the drone reaches the goal in "Pillar dead ahead".</td></tr>
+  <tr><td>tiny lambda</td><td>At λ = 0.01, the drone reaches the goal. This test fails if the code does not subtract the minimum cost.</td></tr>
+  <tr><td>huge lambda</td><td>At λ = 10<sup>5</sup>, the drone crashes.</td></tr>
+  <tr><td>middle lambda</td><td>At λ = 300, more than 25 safe futures pass on each side, and the drone does not crash.</td></tr>
+  <tr><td>forest</td><td>At λ = 1, the drone reaches the goal in forest seed 7.</td></tr>
+  <tr><td>WASM and JS</td><td>The two backends give identical costs for 2000 sequences, and the same flight result.</td></tr>
+</table>
+
+<h2 id="troubleshooting">12. Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+  <tr><td>The page is empty. The browser console shows an error from <code>atob</code>.</td><td><code>kernel.wasm.js</code> is missing, so <code>MPPI_WASM_B64</code> is not defined.</td><td>Run <code>npm install</code>, then <code>npm run build</code>.</td></tr>
+  <tr><td><code>npm run build</code> shows <code>Cannot find module 'wabt'</code>.</td><td>The build tool is not installed.</td><td>Run <code>npm install</code>.</td></tr>
+  <tr><td>The WASM test fails after you change <code>kernel.wat</code> or <code>rolloutJS()</code>.</td><td>The two rollouts no longer use the same operations in the same order.</td><td>Make the operations match. Then run <code>npm run build</code> and <code>npm test</code>.</td></tr>
+  <tr><td>The page is slow at a high sample count.</td><td>One iteration takes longer than 50 ms (about 57 ms at K = 20 000, JS backend).</td><td>Decrease K, or select the WebAssembly backend.</td></tr>
+  <tr><td>The drone crashes at each start.</td><td>λ is too high, or a pillar is on the start point.</td><td>Decrease λ to 1. Click the pillar at the start to remove it.</td></tr>
+  <tr><td>The drone does not reach the goal but does not crash.</td><td>λ is in the range 100 to 1000. The goal pull averages away.</td><td>Decrease λ to 30 or less.</td></tr>
+  <tr><td>The drone does not move in the forest at high λ.</td><td>All futures have equal weight, and the drone starts at rest.</td><td>Decrease λ.</td></tr>
+</table>
+
+<h2 id="limitations">13. Limitations and next steps</h2>
+<ul>
+  <li>The model is a point mass. It has no drag, attitude, or motor model.</li>
+  <li>The noise filter is a fixed AR(1) filter with factor 0.9. Real systems often use coloured noise or spline controls.</li>
+  <li>The cost has no control-effort term. Full MPPI adds a term <code>&lambda; &middot; u<sup>T</sup> &Sigma;<sup>-1</sup> &epsilon;</code>.</li>
+  <li>The collision test is a circle test at each step. A fast drone can pass through a thin pillar between two steps. The drone moves about 0.4 to 0.6 m per step.</li>
+  <li>The WASM loader copies all controls into WASM memory on each call (9.6 MB at K = 20 000). A next step is to write the noise directly into WASM memory. Measure this before you change it.</li>
+  <li>A faster normal-random method (Marsaglia polar) can decrease the noise time. It changes the random numbers, so all results in <a href="#results">Results</a> must be measured again.</li>
+</ul>
+
+<h2 id="reference">14. Reference</h2>
+<h3>14.1 Files</h3>
+<table>
+  <tr><th>File</th><th>Content</th></tr>
+  <tr><td><code>index.html</code></td><td>Application page, canvas, controls</td></tr>
+  <tr><td><code>mppi.js</code></td><td>MPPI core, used by the page and by Node</td></tr>
+  <tr><td><code>kernel.wat</code></td><td>WebAssembly rollout source</td></tr>
+  <tr><td><code>kernel.wasm.js</code></td><td>Generated. Assembled kernel as base64.</td></tr>
+  <tr><td><code>build-wasm.js</code></td><td>Assembles <code>kernel.wat</code> into <code>kernel.wasm.js</code></td></tr>
+  <tr><td><code>test.js</code></td><td>Node tests</td></tr>
+  <tr><td><code>package.json</code></td><td>Scripts <code>build</code> and <code>test</code>. Development dependency <code>wabt</code>.</td></tr>
+  <tr><td><code>README.md</code></td><td>Markdown write-up</td></tr>
+  <tr><td><code>docs/index.html</code></td><td>This document</td></tr>
+</table>
+
+<h3>14.2 Commands</h3>
+<table>
+  <tr><th>Command</th><th>Result</th></tr>
+  <tr><td><code>npm install</code></td><td>Installs <code>wabt</code> for the build</td></tr>
+  <tr><td><code>npm run build</code></td><td>Runs <code>node build-wasm.js</code>. Writes <code>kernel.wasm.js</code>.</td></tr>
+  <tr><td><code>npm test</code></td><td>Runs <code>node --test test.js</code></td></tr>
+</table>
+
+<h3>14.3 API of mppi.js</h3>
+<p>The page uses <code>globalThis.MPPI</code>. Node uses <code>require('./mppi.js')</code>.</p>
+<table>
+  <tr><th>Name</th><th>Signature</th><th>Result</th></tr>
+  <tr><td><code>createPlanner</code></td><td><code>(seed)</code></td><td>Planner with plan <code>U</code>, noise generator, and buffers</td></tr>
+  <tr><td><code>mppiStep</code></td><td><code>(P, s, env, tr, {K, sigma, lambda, rollout})</code></td><td>Updates <code>P.U</code>. Returns <code>{cmin, best, ess, noiseMs, rolloutMs, avgMs}</code>.</td></tr>
+  <tr><td><code>applyAndShift</code></td><td><code>(P, s)</code></td><td>Flies the first step on state <code>s</code>, moves the plan forward</td></tr>
+  <tr><td><code>outcome</code></td><td><code>(s, env)</code></td><td><code>'crash'</code>, <code>'goal'</code> or <code>null</code></td></tr>
+  <tr><td><code>rolloutJS</code></td><td><code>(s, goal, tr, V, K, costs)</code></td><td>Writes K costs into <code>costs</code></td></tr>
+  <tr><td><code>makeWasmRollout</code></td><td><code>(bytes)</code></td><td>A function with the same signature as <code>rolloutJS</code></td></tr>
+  <tr><td><code>packTrees</code></td><td><code>(trees)</code></td><td><code>Float64Array</code> of <code>cx, cy, rr</code> per pillar</td></tr>
+  <tr><td><code>trace</code></td><td><code>(s, ctrl)</code></td><td>Positions along a control sequence, for drawing</td></tr>
+  <tr><td><code>deadAhead</code>, <code>forest</code></td><td><code>()</code>, <code>(seed)</code></td><td>Scenario objects <code>{start, goal, trees}</code></td></tr>
+  <tr><td><code>rng</code></td><td><code>(seed)</code></td><td>Seeded random function (mulberry32), values in [0, 1)</td></tr>
+  <tr><td>Constants</td><td><code>W, DT, T, DRONE_R, GOAL_R, HIT</code></td><td>See <a href="#configuration">Configuration</a></td></tr>
+</table>
+
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "name": "drone-mppi",
+  "private": true,
+  "scripts": {
+    "build": "node build-wasm.js",
+    "test": "node --test test.js"
+  },
+  "devDependencies": {
+    "wabt": "1.0.39"
+  }
+}
