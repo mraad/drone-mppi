@@ -217,12 +217,13 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td>Red lines</td><td>Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin.</td></tr>
   <tr><td>Orange line</td><td>The future with the lowest cost</td></tr>
   <tr><td>Thick blue line</td><td>The new plan (the weighted average)</td></tr>
-  <tr><td>Dashed purple line / purple dot</td><td>A* route / current MPPI waypoint target (when guidance is enabled)</td></tr>
+  <tr><td>Teal line</td><td>Actual flight over the last ten simulated seconds while the watcher is enabled</td></tr>
+  <tr><td>Dashed purple line / purple dot</td><td>A* route and current waypoint during guidance or recovery</td></tr>
   <tr><td>Red flash / green flash</td><td>Crash / goal reached. Then the drone goes back to the start.</td></tr>
 </table>
 <p>The page draws the drone at 2 times its collision radius, so that the frame is easy to see. The collision test uses a circle with radius 0.3 m (<code>DRONE_R</code>) at the drone centre. Thus the drawing can touch a pillar before a crash occurs.</p>
 
-<p>Enable <b>A* route guidance</b> to compute a route first, then fly with MPPI. Its status shows the route segment count and search time. When it reports no route, edit the map, reset, or turn guidance off. See <a href="#astar">A* routing</a> for clearance and motion limits.</p>
+<p>Enable <b>A* route guidance</b> to compute a route first, then fly with MPPI. Its status shows the route segment count and search time. If you pause a held flight and press <b>Play</b>, A* retries from the current position. The status identifies whether the drone or goal lacks clearance or the grid could not connect them. Remove nearby pillars or reset if the drone lacks clearance, Shift+click to move a blocked goal, or open a wider passage if the grid cannot connect the two. See <a href="#astar">A* routing</a> for clearance and motion limits.</p>
 
 <h3>6.2 Mouse actions</h3>
 <table>
@@ -270,6 +271,10 @@ p &larr; p + v &middot; dt</code></pre>
 <table>
   <tr><th>Control</th><th>Type</th><th>Range</th><th>Default</th><th>Effect</th></tr>
   <tr><td>A* route guidance</td><td>Checkbox</td><td>Off / on</td><td>Off</td><td>Finds a geometric route first; MPPI follows visible waypoints.</td></tr>
+  <tr><td>Watch flight path and recover if stuck</td><td>Checkbox</td><td>Off / on</td><td>Off</td><td>Draws the flight trail and enables dwell recovery when immediate A* guidance is off.</td></tr>
+  <tr><td>Dwell time</td><td>Slider, step 0.5 s</td><td>0.5 to 10 s</td><td>3 s</td><td>Duration of the observation window in simulated time</td></tr>
+  <tr><td>Dwell radius</td><td>Slider, step 0.1 m</td><td>0.1 to 3 m</td><td>0.5 m</td><td>Maximum distance of any observed position from the window’s mean position</td></tr>
+  <tr><td>Minimum goal progress</td><td>Slider, step 0.05 m</td><td>0.05 to 1 m</td><td>0.25 m</td><td>Net reduction in goal distance needed during the window to avoid recovery</td></tr>
   <tr><td>λ temperature</td><td>Log slider</td><td>0.01 to 10<sup>7</sup></td><td>1</td><td>Low: the best futures win. High: all futures have an equal vote.</td></tr>
   <tr><td>Samples K</td><td>Slider, step 100</td><td>100 to 20 000</td><td>1000</td><td>Number of futures per step</td></tr>
   <tr><td>Noise σ</td><td>Slider, step 0.5</td><td>0.5 to 10 m/s²</td><td>5</td><td>Standard deviation of the noise</td></tr>
@@ -370,9 +375,11 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td>middle lambda</td><td>At λ = 300, more than 25 safe futures pass on each side, and the drone does not crash.</td></tr>
   <tr><td>forest</td><td>At λ = 1, the drone reaches the goal in forest seed 7.</td></tr>
   <tr><td>WASM and JS</td><td>The two backends give identical costs for 2000 sequences, and the same flight result.</td></tr>
+  <tr><td>Large WASM map</td><td>Both backends score contact with the last of 2,731 pillars.</td></tr>
+  <tr><td>Dwell detection</td><td>Recovery requires a full window, spatial confinement, and insufficient net progress.</td></tr>
   <tr><td>A* geometry (4 tests)</td><td>Exact endpoints, deterministic detours, swept clearance, blocked endpoints and walls, waypoint selection, and optional packed-tree margin.</td></tr>
   <tr><td>A* + MPPI flight</td><td>The pillar and forest seeds 1 and 7 reach the real goal. Costs, plans, and states match between JS and WASM at every step; flight segments clear the physical pillars.</td></tr>
-  <tr><td>UI (2 tests)</td><td>The actual inline page script runs with a minimal DOM/canvas stub. Checks toggling, paused edits, holding on no route, recovery, backends, resets, scenario changes, and new forests.</td></tr>
+  <tr><td>UI (4 tests)</td><td>The actual inline page script runs with a minimal DOM/canvas stub. Checks toggling, paused edits, holding on no route, dwell recovery, retry on Play, backends, resets, scenario changes, and new forests.</td></tr>
 </table>
 
 <h2 id="troubleshooting">12. Troubleshooting</h2>
