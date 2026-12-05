@@ -31,7 +31,7 @@
 <body>
 
 <h1>MPPI drone demo: technical documentation</h1>
-<p class="meta">Last updated: 2026-12-04. Project folder: <code>drone-mppi</code>.</p>
+<p class="meta">Last updated: 2026-12-05. Project folder: <code>drone-mppi</code>.</p>
 
 <nav>
 <h2 id="contents">Contents</h2>
@@ -107,6 +107,13 @@ p &larr; p + v &middot; dt</code></pre>
 <h3>2.6 Effective sample size</h3>
 <p>The <b>effective sample size</b> (ESS) is <code>1 / &Sigma; w<sub>k</sub>&sup2;</code>. It shows how many futures have a real vote. ESS &asymp; 1 means that the best future wins. ESS &asymp; K means that all futures have an equal vote.</p>
 
+<h3 id="astar">2.7 Optional A* route guidance</h3>
+<p>The <b>A* route guidance</b> checkbox is off by default. When enabled, the page first calls <code>findRoute(state, goal, trees)</code>, then lets MPPI target a waypoint on that route instead of the final goal. Goal detection still uses the real goal.</p>
+<p>A* searches an eight-connected 0.25 m grid using a Euclidean heuristic and deterministic node-id tie breaking. Exact start and goal positions connect to nearby grid nodes. The search blocks diagonal corner cutting, then smooths the route using line-of-sight shortcuts. All edges and shortcuts use segment-to-circle clearance tests, not just point tests.</p>
+<p>Pillars are inflated by <code>DRONE_R + ROUTE_MARGIN</code> (0.3 + 0.2 m), and the route stays 0.5 m inside the map. In this mode <code>packTrees(trees, ROUTE_MARGIN)</code> applies the same extra pillar clearance to MPPI costs. The rollout code and packed memory layouts do not change; both backends still agree bit for bit.</p>
+<p>Each control step, <code>routeTarget()</code> selects the furthest visible waypoint, avoiding shortcuts through inflated pillars. The page recomputes the route after edits, resets, scenario changes, toggling guidance, or losing visibility of the remaining waypoints. Replanning after edits also works while paused.</p>
+<p class="caution">If no route exists with clearance, the simulation holds its state and reports this rather than continuing with a stale plan. This is a simulation hold, not emergency braking. A* ignores velocity and acceleration: even a valid geometric route does not guarantee a safe MPPI flight at high speed or high λ. Narrow passages may be rejected by the grid or clearance margin.</p>
+
 <h2 id="architecture">3. Architecture</h2>
 <p>The project has three runtime files. <code>index.html</code> loads two classic scripts, then runs the user interface.</p>
 
@@ -135,14 +142,14 @@ p &larr; p + v &middot; dt</code></pre>
   <path class="arrow" d="M230,262 L162,262"/>
   <path class="arrow" d="M85,235 L85,82"/>
 </svg>
-<figcaption>Figure 2. Data flow for one control step. The rollout uses JavaScript or WebAssembly. Both give identical costs.</figcaption>
+<figcaption>Figure 2. MPPI data flow for one control step. With optional A* guidance, route planning and waypoint selection precede this flow. The rollout uses JavaScript or WebAssembly. Both give identical costs.</figcaption>
 </figure>
 
 <h3>3.1 Components</h3>
 <table>
   <tr><th>Component</th><th>File</th><th>Job</th></tr>
   <tr><td>User interface</td><td><code>index.html</code></td><td>Reads the sliders. Runs the control loop at 20 Hz. Draws the canvas and the statistics.</td></tr>
-  <tr><td>MPPI core</td><td><code>mppi.js</code></td><td>Model, cost, noise, weights, plan update, scenarios. It has no DOM code. The page and Node both load it.</td></tr>
+  <tr><td>MPPI core</td><td><code>mppi.js</code></td><td>Model, cost, noise, weights, plan update, scenarios, A* routing and waypoint selection. It has no DOM code. The page and Node both load it.</td></tr>
   <tr><td>JS rollout</td><td><code>rolloutJS()</code> in <code>mppi.js</code></td><td>Simulates K futures and writes K costs.</td></tr>
   <tr><td>WASM rollout</td><td><code>kernel.wat</code></td><td>The same rollout in hand-written WebAssembly text. It mirrors <code>rolloutJS()</code> operation for operation.</td></tr>
   <tr><td>WASM loader</td><td><code>makeWasmRollout()</code> in <code>mppi.js</code></td><td>Copies trees and controls into WASM memory, calls the kernel, reads the costs back.</td></tr>
@@ -183,13 +190,13 @@ p &larr; p + v &middot; dt</code></pre>
   <li>Run the tests:
 <pre><code>npm test</code></pre></li>
 </ol>
-<p>The output shows <code>pass 6</code> and <code>fail 0</code>.</p>
+<p>The output shows <code>pass 13</code> and <code>fail 0</code>.</p>
 
 <h3>5.3 Rebuild the WASM kernel</h3>
 <p>Do this only after you change <code>kernel.wat</code>. The project includes a built <code>kernel.wasm.js</code>.</p>
 <ol>
   <li>Install the build tool:
-<pre><code>npm install</code></pre></li>
+<pre><code>npm ci</code></pre></li>
   <li>Assemble the kernel:
 <pre><code>npm run build</code></pre></li>
   <li>Make sure that the output shows the byte count, for example <code>kernel.wasm.js: 376 bytes of wasm</code>.</li>
@@ -209,9 +216,12 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td>Red lines</td><td>Sampled futures that hit a pillar or left the map</td></tr>
   <tr><td>Orange line</td><td>The future with the lowest cost</td></tr>
   <tr><td>Thick blue line</td><td>The new plan (the weighted average)</td></tr>
+  <tr><td>Dashed purple line / purple dot</td><td>A* route / current MPPI waypoint target (when guidance is enabled)</td></tr>
   <tr><td>Red flash / green flash</td><td>Crash / goal reached. Then the drone goes back to the start.</td></tr>
 </table>
 <p>The page draws the drone at 2 times its collision radius, so that the frame is easy to see. The collision test uses a circle with radius 0.3 m (<code>DRONE_R</code>) at the drone centre. Thus the drawing can touch a pillar before a crash occurs.</p>
+
+<p>Enable <b>A* route guidance</b> to compute a route first, then fly with MPPI. Its status shows the route segment count and search time. When it reports no route, edit the map, reset, or turn guidance off. See <a href="#astar">A* routing</a> for clearance and motion limits.</p>
 
 <h3>6.2 Mouse actions</h3>
 <table>
@@ -232,7 +242,7 @@ p &larr; p + v &middot; dt</code></pre>
 
 <h3>6.4 Procedure: see the effect of λ</h3>
 <ol>
-  <li>Select the scenario "Pillar dead ahead".</li>
+  <li>Leave A* route guidance off and select the scenario "Pillar dead ahead".</li>
   <li>Set λ to 1.</li>
   <li>Watch the drone. It goes around the pillar and reaches the goal.</li>
   <li>Set λ to about 300.</li>
@@ -258,6 +268,7 @@ p &larr; p + v &middot; dt</code></pre>
 <h3>7.1 Page controls</h3>
 <table>
   <tr><th>Control</th><th>Type</th><th>Range</th><th>Default</th><th>Effect</th></tr>
+  <tr><td>A* route guidance</td><td>Checkbox</td><td>Off / on</td><td>Off</td><td>Finds a geometric route first; MPPI follows visible waypoints.</td></tr>
   <tr><td>λ temperature</td><td>Log slider</td><td>0.01 to 10<sup>7</sup></td><td>1</td><td>Low: the best futures win. High: all futures have an equal vote.</td></tr>
   <tr><td>Samples K</td><td>Slider, step 100</td><td>100 to 20 000</td><td>1000</td><td>Number of futures per step</td></tr>
   <tr><td>Noise σ</td><td>Slider, step 0.5</td><td>0.5 to 10 m/s²</td><td>5</td><td>Standard deviation of the noise</td></tr>
@@ -276,6 +287,8 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td><code>GOAL_R</code></td><td>number</td><td>0.5 m</td><td>Distance to the goal that counts as reached. Also the radius of the goal ring.</td></tr>
   <tr><td><code>A_MAX</code></td><td>number</td><td>10 m/s²</td><td>Acceleration limit per axis</td></tr>
   <tr><td><code>HIT</code></td><td>number</td><td>1000</td><td>Cost per step inside a pillar or off the map</td></tr>
+  <tr><td><code>ROUTE_CELL</code></td><td>number</td><td>0.25 m</td><td>A* grid spacing</td></tr>
+  <tr><td><code>ROUTE_MARGIN</code></td><td>number</td><td>0.2 m</td><td>Extra clearance for A* routes and guided MPPI pillar costs</td></tr>
   <tr><td><code>SMOOTH</code></td><td>number</td><td>0.9</td><td>Noise correlation between steps. 0 gives white noise.</td></tr>
 </table>
 
@@ -294,7 +307,7 @@ p &larr; p + v &middot; dt</code></pre>
 
 <h2 id="results">8. Results</h2>
 <h3>8.1 Effect of λ on the dead-ahead scenario</h3>
-<p>Conditions: K = 1000, σ = 5 m/s², planner seeds 1 to 5, at most 300 steps (15 s). One step is 0.05 s.</p>
+<p>Conditions: A* guidance off, K = 1000, σ = 5 m/s², planner seeds 1 to 5, at most 300 steps (15 s). One step is 0.05 s.</p>
 <table>
   <tr><th>λ</th><th>Result</th><th>Cause</th></tr>
   <tr><td>0.01 to 1</td><td>Goal in about 1.5 s, all seeds</td><td>A few futures have almost all the weight. The drone selects one side at once.</td></tr>
@@ -325,7 +338,7 @@ p &larr; p + v &middot; dt</code></pre>
 <p>All values are 64-bit floats (f64).</p>
 <table>
   <tr><th>Byte offset</th><th>Content</th><th>Size</th></tr>
-  <tr><td>0</td><td>Pillars: <code>cx, cy, rr</code> for each pillar, where <code>rr = (r + DRONE_R)&sup2;</code></td><td>24 bytes per pillar</td></tr>
+  <tr><td>0</td><td>Pillars: <code>cx, cy, rr</code> for each pillar, where <code>rr = (r + DRONE_R + margin)&sup2;</code>; margin is 0 normally or <code>ROUTE_MARGIN</code> with A* guidance</td><td>24 bytes per pillar</td></tr>
   <tr><td>65 536 (<code>CTRL</code>)</td><td>Controls: <code>ax, ay</code> for each step of each sample</td><td>K &middot; T &middot; 16 bytes</td></tr>
   <tr><td><code>CTRL + K &middot; T &middot; 16</code></td><td>Output costs</td><td>K &middot; 8 bytes</td></tr>
 </table>
@@ -348,7 +361,7 @@ p &larr; p + v &middot; dt</code></pre>
 <p>A GPU path can be useful at about K &ge; 20 000. It must also make the noise on the GPU, because the noise is the largest cost.</p>
 
 <h2 id="testing">11. Tests</h2>
-<p>Run <code>npm test</code>. The tests use <code>node:test</code> and <code>node:assert</code>. The planner seed is 1, K = 1000, σ = 5.</p>
+<p>Run <code>npm test</code>. The tests use <code>node:test</code> and <code>node:assert</code>. The original MPPI tests use planner seed 1, K = 1000, σ = 5. Guided-flight tests use planner seeds 1 and 42 with the same K and σ, λ = 1, and both backends.</p>
 <table>
   <tr><th>Test</th><th>What it examines</th></tr>
   <tr><td>low lambda</td><td>At λ = 1, the drone reaches the goal in "Pillar dead ahead".</td></tr>
@@ -357,14 +370,18 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td>middle lambda</td><td>At λ = 300, more than 25 safe futures pass on each side, and the drone does not crash.</td></tr>
   <tr><td>forest</td><td>At λ = 1, the drone reaches the goal in forest seed 7.</td></tr>
   <tr><td>WASM and JS</td><td>The two backends give identical costs for 2000 sequences, and the same flight result.</td></tr>
+  <tr><td>A* geometry (4 tests)</td><td>Exact endpoints, deterministic detours, swept clearance, blocked endpoints and walls, waypoint selection, and optional packed-tree margin.</td></tr>
+  <tr><td>A* + MPPI flight</td><td>The pillar and forest seeds 1 and 7 reach the real goal. Costs, plans, and states match between JS and WASM at every step; flight segments clear the physical pillars.</td></tr>
+  <tr><td>UI (2 tests)</td><td>The actual inline page script runs with a minimal DOM/canvas stub. Checks toggling, paused edits, holding on no route, recovery, backends, resets, scenario changes, and new forests.</td></tr>
 </table>
 
 <h2 id="troubleshooting">12. Troubleshooting</h2>
 <table>
   <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
-  <tr><td>The page is empty. The browser console shows an error from <code>atob</code>.</td><td><code>kernel.wasm.js</code> is missing, so <code>MPPI_WASM_B64</code> is not defined.</td><td>Run <code>npm install</code>, then <code>npm run build</code>.</td></tr>
-  <tr><td><code>npm run build</code> shows <code>Cannot find module 'wabt'</code>.</td><td>The build tool is not installed.</td><td>Run <code>npm install</code>.</td></tr>
+  <tr><td>The page is empty. The browser console shows an error from <code>atob</code>.</td><td><code>kernel.wasm.js</code> is missing, so <code>MPPI_WASM_B64</code> is not defined.</td><td>Run <code>npm ci</code>, then <code>npm run build</code>.</td></tr>
+  <tr><td><code>npm run build</code> shows <code>Cannot find module 'wabt'</code>.</td><td>The build tool is not installed.</td><td>Run <code>npm ci</code>.</td></tr>
   <tr><td>The WASM test fails after you change <code>kernel.wat</code> or <code>rolloutJS()</code>.</td><td>The two rollouts no longer use the same operations in the same order.</td><td>Make the operations match. Then run <code>npm run build</code> and <code>npm test</code>.</td></tr>
+  <tr><td>A* reports no route and the drone holds still.</td><td>An endpoint is blocked or too close to the boundary, or no grid route exists with clearance.</td><td>Move the goal, remove pillars, reset, or turn A* off. The map remains editable while held.</td></tr>
   <tr><td>The page is slow at a high sample count.</td><td>One iteration takes longer than 50 ms (about 57 ms at K = 20 000, JS backend).</td><td>Decrease K, or select the WebAssembly backend.</td></tr>
   <tr><td>The drone crashes at each start.</td><td>λ is too high, or a pillar is on the start point.</td><td>Decrease λ to 1. Click the pillar at the start to remove it.</td></tr>
   <tr><td>The drone does not reach the goal but does not crash.</td><td>λ is in the range 100 to 1000. The goal pull averages away.</td><td>Decrease λ to 30 or less.</td></tr>
@@ -399,7 +416,7 @@ p &larr; p + v &middot; dt</code></pre>
 <h3>14.2 Commands</h3>
 <table>
   <tr><th>Command</th><th>Result</th></tr>
-  <tr><td><code>npm install</code></td><td>Installs <code>wabt</code> for the build</td></tr>
+  <tr><td><code>npm ci</code></td><td>Installs <code>wabt</code> for the build</td></tr>
   <tr><td><code>npm run build</code></td><td>Runs <code>node build-wasm.js</code>. Writes <code>kernel.wasm.js</code>.</td></tr>
   <tr><td><code>npm test</code></td><td>Runs <code>node --test test.js</code></td></tr>
 </table>
@@ -414,11 +431,14 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td><code>outcome</code></td><td><code>(s, env)</code></td><td><code>'crash'</code>, <code>'goal'</code> or <code>null</code></td></tr>
   <tr><td><code>rolloutJS</code></td><td><code>(s, goal, tr, V, K, costs)</code></td><td>Writes K costs into <code>costs</code></td></tr>
   <tr><td><code>makeWasmRollout</code></td><td><code>(bytes)</code></td><td>A function with the same signature as <code>rolloutJS</code></td></tr>
-  <tr><td><code>packTrees</code></td><td><code>(trees)</code></td><td><code>Float64Array</code> of <code>cx, cy, rr</code> per pillar</td></tr>
+  <tr><td><code>packTrees</code></td><td><code>(trees, margin = 0)</code></td><td><code>Float64Array</code> of <code>cx, cy, (r + DRONE_R + margin)&sup2;</code> per pillar</td></tr>
+  <tr><td><code>findRoute</code></td><td><code>(start, goal, trees)</code></td><td>A* route as an array of <code>{x, y}</code> points including exact endpoints, or <code>null</code></td></tr>
+  <tr><td><code>routeTarget</code></td><td><code>(state, route, trees)</code></td><td>Furthest visible waypoint, or <code>null</code> when replanning is needed</td></tr>
+  <tr><td><code>routeClear</code></td><td><code>(a, b, trees)</code></td><td>Whether a segment clears inflated pillars and the inset map boundary</td></tr>
   <tr><td><code>trace</code></td><td><code>(s, ctrl)</code></td><td>Positions along a control sequence, for drawing</td></tr>
   <tr><td><code>deadAhead</code>, <code>forest</code></td><td><code>()</code>, <code>(seed)</code></td><td>Scenario objects <code>{start, goal, trees}</code></td></tr>
   <tr><td><code>rng</code></td><td><code>(seed)</code></td><td>Seeded random function (mulberry32), values in [0, 1)</td></tr>
-  <tr><td>Constants</td><td><code>W, DT, T, DRONE_R, GOAL_R, HIT</code></td><td>See <a href="#configuration">Configuration</a></td></tr>
+  <tr><td>Constants</td><td><code>W, DT, T, DRONE_R, GOAL_R, HIT, ROUTE_CELL, ROUTE_MARGIN</code></td><td>See <a href="#configuration">Configuration</a></td></tr>
 </table>
 
 </body>

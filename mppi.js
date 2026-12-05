@@ -47,10 +47,130 @@
     return { start: { x: 1.5, y: 10, vx: 0, vy: 0 }, goal: { x: 18.5, y: 10 }, trees };
   }
 
-  // Trees packed as cx, cy, rr where rr = (r + droneR)^2: the layout the WASM kernel reads.
-  function packTrees(trees) {
+  const ROUTE_CELL = 0.25, ROUTE_MARGIN = 0.2;
+
+  // Swept clearance for the geometric route (not the MPPI rollout cost).
+  // Inflate pillars and inset the map by the drone radius plus a tracking margin.
+  function routeClear(a, b, trees) {
+    const pad = DRONE_R + ROUTE_MARGIN;
+    for (const p of [a, b]) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y) ||
+          p.x < pad || p.x > W - pad || p.y < pad || p.y > H - pad) return false;
+    }
+    const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy;
+    return trees.every((t) => {
+      const u = d2 === 0 ? 0 : Math.max(0, Math.min(1, ((t.x - a.x) * dx + (t.y - a.y) * dy) / d2));
+      return Math.hypot(a.x + u * dx - t.x, a.y + u * dy - t.y) > t.r + pad;
+    });
+  }
+
+  // A* on an eight-connected grid, with exact endpoints and collision-checked edges.
+  // Returns a smoothed route, or null when the endpoints/grid cannot be connected.
+  function findRoute(start, goal, trees) {
+    const first = { x: start.x, y: start.y }, last = { x: goal.x, y: goal.y };
+    if (!routeClear(first, first, trees) || !routeClear(last, last, trees)) return null;
+    if (routeClear(first, last, trees)) return [first, last];
+    const pad = DRONE_R + ROUTE_MARGIN;
+    const cols = Math.floor((W - 2 * pad) / ROUTE_CELL) + 1;
+    const rows = Math.floor((H - 2 * pad) / ROUTE_CELL) + 1;
+    const count = cols * rows, source = count, dest = count + 1;
+    const points = Array.from({ length: count }, (_, i) => ({
+      x: pad + (i % cols) * ROUTE_CELL, y: pad + Math.floor(i / cols) * ROUTE_CELL,
+    }));
+    points.push(first, last);
+    const free = points.map((p) => routeClear(p, p, trees));
+    const distance = (a, b) => Math.hypot(points[a].x - points[b].x, points[a].y - points[b].y);
+    const nearby = (p) => {
+      const cx = Math.round((p.x - pad) / ROUTE_CELL), cy = Math.round((p.y - pad) / ROUTE_CELL), ids = [];
+      for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
+        if (x >= 0 && x < cols && y >= 0 && y < rows && free[y * cols + x]) ids.push(y * cols + x);
+      }
+      return ids;
+    };
+    const fromStart = nearby(first), toGoal = new Set(nearby(last));
+    const costs = new Float64Array(count + 2), parent = new Int32Array(count + 2), closed = new Uint8Array(count + 2);
+    costs.fill(Infinity); parent.fill(-1); costs[source] = 0;
+
+    // Min-heap; stable node-id tie breaking makes equal-length routes deterministic.
+    const heap = [], less = (a, b) => a.f < b.f || (a.f === b.f && a.id < b.id);
+    function push(id) {
+      const item = { id, f: costs[id] + distance(id, dest) };
+      let i = heap.length;
+      heap.push(item);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (!less(item, heap[p])) break;
+        heap[i] = heap[p]; i = p;
+      }
+      heap[i] = item;
+    }
+    function pop() {
+      const best = heap[0], tail = heap.pop();
+      if (heap.length) {
+        let i = 0;
+        while (2 * i + 1 < heap.length) {
+          let j = 2 * i + 1;
+          if (j + 1 < heap.length && less(heap[j + 1], heap[j])) j++;
+          if (!less(heap[j], tail)) break;
+          heap[i] = heap[j]; i = j;
+        }
+        heap[i] = tail;
+      }
+      return best.id;
+    }
+    push(source);
+    while (heap.length) {
+      const id = pop();
+      if (closed[id]) continue;
+      if (id === dest) {
+        const raw = [];
+        for (let i = dest; i !== -1; i = parent[i]) raw.push(points[i]);
+        raw.reverse();
+        const route = [raw[0]];
+        for (let i = 0; i < raw.length - 1;) {
+          let j = raw.length - 1;
+          while (j > i + 1 && !routeClear(raw[i], raw[j], trees)) j--;
+          route.push(raw[j]); i = j;
+        }
+        return route;
+      }
+      closed[id] = 1;
+      const neighbors = [];
+      if (id === source) neighbors.push(...fromStart);
+      else {
+        const x = id % cols, y = Math.floor(id / cols);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if ((!dx && !dy) || x + dx < 0 || x + dx >= cols || y + dy < 0 || y + dy >= rows) continue;
+          // Do not cut diagonally between blocked grid nodes.
+          if (dx && dy && (!free[id + dx] || !free[id + dy * cols])) continue;
+          neighbors.push(id + dx + dy * cols);
+        }
+        if (toGoal.has(id)) neighbors.push(dest);
+      }
+      for (const next of neighbors) {
+        if (closed[next] || !free[next]) continue;
+        const cost = costs[id] + distance(id, next);
+        if (cost >= costs[next] || !routeClear(points[id], points[next], trees)) continue;
+        costs[next] = cost; parent[next] = id; push(next);
+      }
+    }
+    return null;
+  }
+
+  // Use the furthest visible waypoint, never a shortcut through an inflated pillar.
+  // If the drone leaves the route corridor, the caller must replan from its new position.
+  function routeTarget(s, route, trees) {
+    if (!route) return null;
+    for (let i = route.length - 1; i > 0; i--) {
+      if (routeClear(s, route[i], trees)) return route[i];
+    }
+    return null;
+  }
+
+  // Trees packed as cx, cy, rr: the WASM layout. A* guidance adds its tracking margin.
+  function packTrees(trees, margin = 0) {
     const a = new Float64Array(trees.length * 3);
-    trees.forEach((t, i) => { a[i * 3] = t.x; a[i * 3 + 1] = t.y; a[i * 3 + 2] = (t.r + DRONE_R) ** 2; });
+    trees.forEach((t, i) => { a[i * 3] = t.x; a[i * 3 + 1] = t.y; a[i * 3 + 2] = (t.r + DRONE_R + margin) ** 2; });
     return a;
   }
 
@@ -172,7 +292,8 @@
   }
 
   const api = { W, DT, T, DRONE_R, GOAL_R, HIT, rng, deadAhead, forest, packTrees, rolloutJS,
-    makeWasmRollout, createPlanner, mppiStep, applyAndShift, trace, outcome };
+    makeWasmRollout, createPlanner, mppiStep, applyAndShift, trace, outcome,
+    ROUTE_CELL, ROUTE_MARGIN, routeClear, findRoute, routeTarget };
   globalThis.MPPI = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();
