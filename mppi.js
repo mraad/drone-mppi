@@ -200,15 +200,15 @@
   function makeWasmRollout(bytes) {
     const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {});
     const { mem, rollout } = inst.exports;
-    const CTRL = 65536; // trees live at offset 0. shortcut: trees region holds at most 2730 trees, enough for click-to-add
     return function rolloutWasm(s, goal, tr, V, K, costs) {
-      const costsOff = CTRL + K * T * 16;
+      const ctrlOff = tr.byteLength;
+      const costsOff = ctrlOff + K * T * 16;
       const need = costsOff + K * 8;
       if (need > mem.buffer.byteLength) mem.grow(Math.ceil((need - mem.buffer.byteLength) / 65536));
       const f = new Float64Array(mem.buffer);   // re-view every call: grow() detaches old views
       f.set(tr, 0);
-      f.set(V.subarray(0, K * T * 2), CTRL / 8);
-      rollout(K, T, tr.length / 3, CTRL, costsOff, s.x, s.y, s.vx, s.vy, goal.x, goal.y, DT, W, H, HIT);
+      f.set(V.subarray(0, K * T * 2), ctrlOff / 8);
+      rollout(K, T, tr.length / 3, ctrlOff, costsOff, s.x, s.y, s.vx, s.vy, goal.x, goal.y, DT, W, H, HIT);
       costs.set(f.subarray(costsOff / 8, costsOff / 8 + K));
     };
   }

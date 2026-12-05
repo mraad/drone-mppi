@@ -213,7 +213,7 @@ p &larr; p + v &middot; dt</code></pre>
   <tr><td>Green discs</td><td>Pillars (trees)</td></tr>
   <tr><td>Green ring</td><td>Goal. Radius 0.5 m.</td></tr>
   <tr><td>Grey lines</td><td>Sampled futures. A darker line has a larger weight.</td></tr>
-  <tr><td>Red lines</td><td>Sampled futures that hit a pillar or left the map</td></tr>
+  <tr><td>Red lines</td><td>Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin.</td></tr>
   <tr><td>Orange line</td><td>The future with the lowest cost</td></tr>
   <tr><td>Thick blue line</td><td>The new plan (the weighted average)</td></tr>
   <tr><td>Dashed purple line / purple dot</td><td>A* route / current MPPI waypoint target (when guidance is enabled)</td></tr>
@@ -339,11 +339,10 @@ p &larr; p + v &middot; dt</code></pre>
 <table>
   <tr><th>Byte offset</th><th>Content</th><th>Size</th></tr>
   <tr><td>0</td><td>Pillars: <code>cx, cy, rr</code> for each pillar, where <code>rr = (r + DRONE_R + margin)&sup2;</code>; margin is 0 normally or <code>ROUTE_MARGIN</code> with A* guidance</td><td>24 bytes per pillar</td></tr>
-  <tr><td>65 536 (<code>CTRL</code>)</td><td>Controls: <code>ax, ay</code> for each step of each sample</td><td>K &middot; T &middot; 16 bytes</td></tr>
-  <tr><td><code>CTRL + K &middot; T &middot; 16</code></td><td>Output costs</td><td>K &middot; 8 bytes</td></tr>
+  <tr><td>24 &middot; number of pillars (<code>ctrlOff</code>)</td><td>Controls: <code>ax, ay</code> for each step of each sample</td><td>K &middot; T &middot; 16 bytes</td></tr>
+  <tr><td><code>ctrlOff + K &middot; T &middot; 16</code></td><td>Output costs</td><td>K &middot; 8 bytes</td></tr>
 </table>
-<p>The loader grows the WASM memory when K increases. It makes a new <code>Float64Array</code> view on each call, because a memory grow detaches the old views.</p>
-<p class="caution">Do not add more than 2730 pillars when you use the WASM backend. The pillar region ends at byte 65 536, and more pillars overwrite the controls.</p>
+<p>The loader grows the WASM memory as needed for the pillars, controls, and output costs. It makes a new <code>Float64Array</code> view on each call, because a memory grow detaches the old views.</p>
 
 <h3>9.2 Bit-identical results</h3>
 <p>The kernel uses the same operations in the same order as <code>rolloutJS()</code>: add, subtract, multiply, square root, and compare. IEEE 754 rounds these operations exactly in both engines. Thus the costs are identical, bit for bit. A test compares 2000 random control sequences in a 28-pillar forest.</p>

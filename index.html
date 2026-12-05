@@ -51,7 +51,7 @@
   <details open>
     <summary>How to use</summary>
     <p>Click an empty spot to plant a pillar. Click a pillar to remove it. Shift+click moves the goal.</p>
-    <p>Faint lines are sampled futures. The darker a line, the more vote it gets. The thick blue line is the averaged plan. Red lines crashed into something.</p>
+    <p>Faint lines are sampled futures. The darker a line, the more vote it gets. The thick blue line is the averaged plan. Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin.</p>
     <p>Enable A* to find a route first, then let MPPI follow its waypoints. The dashed purple line is the route; the purple dot is the current target. Edits replan immediately, even while paused. If no route exists with clearance, motion is held.</p>
     <p>A* plans geometry, not speed: it does not guarantee a safe flight at high initial speed or high λ. The examples below describe A* off.</p>
     <p>Try "Pillar dead ahead". The drone starts at 12 m/s and cannot stop in time, so it must swerve. At λ = 1 it commits to one side at once.</p>
@@ -78,9 +78,8 @@ function load() {
   restart();
 }
 function restart() {
-  s = { ...env.start }; P = M.createPlanner(42); acc = 0; last = null;
-  replanRoute();
-  plan();  // plan once so a paused reset still shows futures
+  s = { ...env.start }; P = M.createPlanner(42); last = null;
+  refreshPlan();
 }
 
 function replanRoute() {
@@ -134,7 +133,10 @@ function control() {
 
 function frame(t) {
   // Fixed 50 ms control rate so the sim runs in real time; at most one step per frame, so slow steps slow the sim instead of piling up.
-  if (last !== null && !paused) { acc += Math.min(t - last, M.DT * 1000); while (acc >= M.DT * 1000) { acc -= M.DT * 1000; control(); } }
+  if (last !== null && !paused) {
+    acc += Math.min(t - last, M.DT * 1000);
+    if (acc >= M.DT * 1000) { acc -= M.DT * 1000; control(); }
+  }
   last = t;
   draw();
   requestAnimationFrame(frame);

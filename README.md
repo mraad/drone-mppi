@@ -27,7 +27,7 @@ npm test        # MPPI behavior, A* routing, guided JS/WASM equivalence, and UI 
 | Green discs | Pillars (trees) |
 | Green ring | Goal |
 | Faint grey lines | Sampled futures. Darker means a bigger weight (more vote) |
-| Faint red lines | Sampled futures that hit a pillar or left the map |
+| Faint red lines | Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin. |
 | Orange line | The single cheapest future |
 | Thick blue line | The new plan: the weighted average |
 | Dashed purple line / purple dot | Optional A* route / current MPPI waypoint target |

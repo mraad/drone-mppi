@@ -6,9 +6,9 @@ require('./kernel.wasm.js');
 const wasm = M.makeWasmRollout(Buffer.from(globalThis.MPPI_WASM_B64, 'base64'));
 
 // Fly a scenario closed-loop. Returns 'goal', 'crash' or 'timeout'.
-function fly(env, lambda, rollout = M.rolloutJS, steps = 300) {
+function fly(env, lambda, rollout = M.rolloutJS) {
   const P = M.createPlanner(1), s = { ...env.start }, tr = M.packTrees(env.trees);
-  for (let i = 0; i < steps; i++) {
+  for (let i = 0; i < 300; i++) {
     M.mppiStep(P, s, env, tr, { K: 1000, sigma: 5, lambda, rollout });
     M.applyAndShift(P, s);
     const out = M.outcome(s, env);
@@ -56,6 +56,18 @@ test('WASM and JS give bit-identical costs and plans', () => {
   assert.deepStrictEqual(a, b);
   assert.ok(a.some((c) => c >= M.HIT), 'some samples should collide, or the test proves little');
   assert.strictEqual(fly(M.deadAhead(), 1, wasm), fly(M.deadAhead(), 1));
+});
+
+test('WASM preserves the last pillar when trees exceed one memory page', () => {
+  const trees = Array(2730).fill({ x: 18, y: 18, r: 1 });
+  trees.push({ x: 2, y: 2, r: 1 });
+  const tr = M.packTrees(trees), s = { x: 2, y: 2, vx: 0, vy: 0 };
+  const controls = new Float64Array(M.T * 2), costs = new Float64Array(1);
+  for (const rollout of [M.rolloutJS, wasm]) {
+    costs.fill(NaN);
+    rollout(s, s, tr, controls, 1, costs);
+    assert.strictEqual(costs[0], M.T * M.HIT);
+  }
 });
 
 // Check geometry independently of the planner, including the full segment, not just its ends.
