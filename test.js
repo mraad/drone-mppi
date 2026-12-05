@@ -207,7 +207,7 @@ test('UI: A* toggle, paused edits, blocked-route hold, and recovery', () => {
   assert.strictEqual(run('route'), null);
   assert.strictEqual(run('stats'), null);
   assert.strictEqual(run('JSON.stringify(s)'), state, 'no-route state must not advance the drone');
-  assert.match(e.routeStatus.textContent, /No route/);
+  assert.match(e.routeStatus.textContent, /No route.*goal is inside/);
   assert.match(e.stats.textContent, /waiting/);
   assert.strictEqual(e.essfill.style.width, '0%');
   click(18, 10, true);  // moving the goal restores guidance immediately
@@ -265,4 +265,21 @@ test('dwell requires a full window, spatial confinement and insufficient goal pr
   const loop = Array.from({ length: 11 }, (_, i) => [0, i === 5 ? 1 : 0]).flat();
   assert.strictEqual(M.isDwelling(loop, goal, 0.5, 0.5, 0.25), false);
   assert.strictEqual(M.isDwelling(loop, goal, 0.5, 1, 0.25), true);
+});
+
+test('UI: Play retries a held search using the current map', () => {
+  const { elements: e, run } = page();
+  e.pause.onclick();
+  run('env.goal = { x: 10, y: 10 };');
+  e.astar.checked = true; e.astar.onchange();
+  assert.strictEqual(run('route'), null);
+  e.pause.onclick();
+  assert.strictEqual(run('route'), null, 'a blocked goal must still hold');
+  e.pause.onclick();
+  run('env.goal = { x: 18, y: 10 };');
+  e.pause.onclick();
+  assert.ok(run('route && stats && !paused'));
+  const before = run('s.x');
+  run('frame(0); frame(50);');
+  assert.ok(run('s.x') > before);
 });

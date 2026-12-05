@@ -29,14 +29,15 @@
 
   <label for="astar"><input id="astar" type="checkbox" aria-describedby="routeStatus"> A* route guidance</label>
   <label for="watch"><input id="watch" type="checkbox"> Watch flight path and recover if stuck</label>
-  <div id="dwellOptions" hidden>
+  <fieldset>
+    <legend>Stuck detection</legend>
     <label for="dwellTime">Dwell time <output id="dwellTimeV" for="dwellTime"></output> s</label>
     <input id="dwellTime" type="range" min="0.5" max="10" step="0.5" value="3">
     <label for="dwellRadius">Dwell radius <output id="dwellRadiusV" for="dwellRadius"></output> m</label>
     <input id="dwellRadius" type="range" min="0.1" max="3" step="0.1" value="0.5">
     <label for="dwellProgress">Minimum goal progress <output id="dwellProgressV" for="dwellProgress"></output> m</label>
     <input id="dwellProgress" type="range" min="0.05" max="1" step="0.05" value="0.25">
-  </div>
+  </fieldset>
   <p id="routeStatus" role="status">Off — MPPI targets the goal directly.</p>
 
   <label for="lambda">λ temperature <span class="val" id="lambdaV"></span></label>
@@ -107,12 +108,17 @@ function replanRoute() {
   const ms = performance.now() - t0;
   $('routeStatus').textContent = route
     ? `${recovering ? 'Stuck — recovery route' : 'A* ready'}: ${route.length - 1} route segments (${ms.toFixed(1)} ms).`
-    : 'No route with clearance — simulation held. Edit the map, reset, or turn A* off.';
+    : 'No route with clearance. ' + routeFailure();
+}
+
+function routeFailure() {
+  if (!M.routeClear(s, s, env.trees)) return 'The drone is inside the clearance margin. Edit nearby pillars or reset.';
+  if (!M.routeClear(env.goal, env.goal, env.trees)) return 'The goal is inside the clearance margin. Shift+click to move it.';
+  return 'A* could not connect the drone and goal on its 0.25 m grid. Edit the map to open a passage.';
 }
 
 function refreshPlan() {
   recovering = false;
-  $('dwellOptions').hidden = !$('watch').checked || $('astar').checked;
   trail.length = 0;
   if ($('watch').checked) trail.push(s.x, s.y);
   P.U.fill(0); acc = 0;
@@ -267,7 +273,14 @@ $('backend').onchange = plan;
 $('scenario').onchange = load;
 $('reset').onclick = restart;
 $('newForest').onclick = () => { forestSeed++; $('scenario').value = 'forest'; load(); };
-$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Play' : 'Pause'; };
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Play' : 'Pause';
+  if (!paused && !route && ($('astar').checked || recovering)) {
+    replanRoute();
+    plan();
+  }
+};
 
 load();
 requestAnimationFrame(frame);
