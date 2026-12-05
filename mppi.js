@@ -167,6 +167,22 @@
     return null;
   }
 
+  // Trail holds x,y pairs one DT apart. Include both ends of the observation window.
+  function isDwelling(trail, goal, seconds, radius, minProgress) {
+    const count = Math.ceil(seconds / DT) + 1, end = trail.length - 2;
+    const start = trail.length - 2 * count;
+    if (start < 0) return false;
+    const goalDistance = (i) => Math.hypot(trail[i] - goal.x, trail[i + 1] - goal.y);
+    if (goalDistance(start) - goalDistance(end) >= minProgress) return false;
+    let x = 0, y = 0;
+    for (let i = start; i <= end; i += 2) { x += trail[i]; y += trail[i + 1]; }
+    x /= count; y /= count;
+    for (let i = start; i <= end; i += 2) {
+      if (Math.hypot(trail[i] - x, trail[i + 1] - y) > radius) return false;
+    }
+    return true;
+  }
+
   // Trees packed as cx, cy, rr: the WASM layout. A* guidance adds its tracking margin.
   function packTrees(trees, margin = 0) {
     const a = new Float64Array(trees.length * 3);
@@ -293,7 +309,7 @@
 
   const api = { W, DT, T, DRONE_R, GOAL_R, HIT, rng, deadAhead, forest, packTrees, rolloutJS,
     makeWasmRollout, createPlanner, mppiStep, applyAndShift, trace, outcome,
-    ROUTE_CELL, ROUTE_MARGIN, routeClear, findRoute, routeTarget };
+    ROUTE_CELL, ROUTE_MARGIN, routeClear, findRoute, routeTarget, isDwelling };
   globalThis.MPPI = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

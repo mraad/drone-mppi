@@ -237,3 +237,32 @@ test('UI: scenario changes and new forests regenerate the A* route', () => {
   assert.strictEqual(run('P.K'), 2000);
   run('draw();');
 });
+
+test('UI: watching a stalled flight triggers a recovery route to the original goal', () => {
+  const { elements: e, run } = page();
+  e.watch.checked = true; e.watch.onchange();
+  e.samples.value = '100';
+  // Zero test noise and initial velocity keep the drone stationary.
+  e.sigma.value = '0';
+  run('s.vx = 0; P.U.fill(0); for (let i = 0; i < 59; i++) control();');
+  assert.strictEqual(run('route'), null);
+  assert.strictEqual(run('trail.length'), 120);
+  run('control(); draw();');
+  assert.match(e.routeStatus.textContent, /recovery route/);
+  assert.ok(run('target && route.length > 2'));
+  assert.strictEqual(run('JSON.stringify(route.at(-1))'), run('JSON.stringify(env.goal)'));
+  e.reset.onclick();
+  assert.strictEqual(run('route'), null);
+  assert.strictEqual(run('trail.length'), 2);
+});
+
+test('dwell requires a full window, spatial confinement and insufficient goal progress', () => {
+  const goal = { x: 10, y: 0 };
+  const drift = Array.from({ length: 11 }, (_, i) => [i * 0.04, 0]).flat();
+  assert.strictEqual(M.isDwelling(drift, goal, 1, 0.5, 0.5), false);
+  assert.strictEqual(M.isDwelling(drift, goal, 0.5, 0.5, 0.25), false);
+  assert.strictEqual(M.isDwelling(drift, goal, 0.5, 0.5, 0.5), true);
+  const loop = Array.from({ length: 11 }, (_, i) => [0, i === 5 ? 1 : 0]).flat();
+  assert.strictEqual(M.isDwelling(loop, goal, 0.5, 0.5, 0.25), false);
+  assert.strictEqual(M.isDwelling(loop, goal, 0.5, 1, 0.25), true);
+});
