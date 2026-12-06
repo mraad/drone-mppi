@@ -27,6 +27,19 @@
     <button id="reset">Reset</button> <button id="pause">Pause</button> <button id="newForest">New forest</button>
   </div>
 
+  <label for="astar"><input id="astar" type="checkbox" aria-describedby="routeStatus"> A* route guidance</label>
+  <label for="watch"><input id="watch" type="checkbox"> Watch flight path and recover if stuck</label>
+  <fieldset>
+    <legend>Stuck detection</legend>
+    <label for="dwellTime">Dwell time <output id="dwellTimeV" for="dwellTime"></output> s</label>
+    <input id="dwellTime" type="range" min="0.5" max="10" step="0.5" value="3">
+    <label for="dwellRadius">Dwell radius <output id="dwellRadiusV" for="dwellRadius"></output> m</label>
+    <input id="dwellRadius" type="range" min="0.1" max="3" step="0.1" value="0.5">
+    <label for="dwellProgress">Minimum goal progress <output id="dwellProgressV" for="dwellProgress"></output> m</label>
+    <input id="dwellProgress" type="range" min="0.05" max="1" step="0.05" value="0.25">
+  </fieldset>
+  <p id="routeStatus" role="status">Off — MPPI targets the goal directly.</p>
+
   <label for="lambda">λ temperature <span class="val" id="lambdaV"></span></label>
   <input id="lambda" type="range" min="-2" max="7" step="0.05" value="0">
 
@@ -48,7 +61,10 @@
   <details open>
     <summary>How to use</summary>
     <p>Click an empty spot to plant a pillar. Click a pillar to remove it. Shift+click moves the goal.</p>
-    <p>Faint lines are sampled futures. The darker a line, the more vote it gets. The thick blue line is the averaged plan. Red lines crashed into something.</p>
+    <p>Faint lines are sampled futures. The darker a line, the more vote it gets. The thick blue line is the averaged plan. Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin.</p>
+    <p>Enable A* to find a route first, then let MPPI follow its waypoints. The dashed purple line is the route; the purple dot is the current target. Edits replan immediately, even while paused. If no route exists with clearance, motion is held.</p>
+    <p>Watch flight path draws the recent flight in teal. With A* guidance off, the watcher starts A* when the drone stays within the selected radius of its average position for the dwell time and makes less than the selected net progress toward the goal.</p>
+    <p>A* plans geometry, not speed: it does not guarantee a safe flight at high initial speed or high λ. The examples below describe A* off.</p>
     <p>Try "Pillar dead ahead". The drone starts at 12 m/s and cannot stop in time, so it must swerve. At λ = 1 it commits to one side at once.</p>
     <p>At λ = 100 to 1000, press Pause, then Reset, to see the first frame. You see two fans of safe futures, left and right, and the blue average between them. Warm-starting breaks the tie over the next steps, but the goal pull is lost.</p>
     <p>At λ = 10⁴ or above, crashing futures vote too. The average is nearly "do nothing", and the drone coasts into the pillar.</p>
@@ -65,35 +81,97 @@ const $ = (id) => document.getElementById(id);
 const b64 = globalThis.MPPI_WASM_B64;
 const backends = { js: M.rolloutJS, wasm: M.makeWasmRollout(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))) };
 
+const trail = [];
+let recovering = false;
+let route = null, target = null;
 let env, tr, s, P, paused = false, crashes = 0, goals = 0, flash = 0, forestSeed = 1, last = null, acc = 0, stats = null;
 
 function load() {
   env = $('scenario').value === 'dead' ? M.deadAhead() : M.forest(forestSeed);
-  tr = M.packTrees(env.trees);
   restart();
 }
-function restart() { s = { ...env.start }; P = M.createPlanner(42); plan(); }  // plan once so a paused reset still shows futures
+function restart() {
+  s = { ...env.start }; P = M.createPlanner(42); last = null;
+  refreshPlan();
+}
+
+function replanRoute() {
+  route = null; target = null;
+  const enabled = $('astar').checked || recovering;
+  tr = M.packTrees(env.trees, enabled ? M.ROUTE_MARGIN : 0);
+  if (!enabled) {
+    $('routeStatus').textContent = $('watch').checked ? 'Watching progress toward the goal.' : 'Off — MPPI targets the goal directly.';
+    return;
+  }
+  const t0 = performance.now();
+  route = M.findRoute(s, env.goal, env.trees);
+  const ms = performance.now() - t0;
+  $('routeStatus').textContent = route
+    ? `${recovering ? 'Stuck — recovery route' : 'A* ready'}: ${route.length - 1} route segments (${ms.toFixed(1)} ms).`
+    : 'No route with clearance. ' + routeFailure();
+}
+
+function routeFailure() {
+  if (!M.routeClear(s, s, env.trees)) return 'The drone is inside the clearance margin. Edit nearby pillars or reset.';
+  if (!M.routeClear(env.goal, env.goal, env.trees)) return 'The goal is inside the clearance margin. Shift+click to move it.';
+  return 'A* could not connect the drone and goal on its 0.25 m grid. Edit the map to open a passage.';
+}
+
+function refreshPlan() {
+  recovering = false;
+  trail.length = 0;
+  if ($('watch').checked) trail.push(s.x, s.y);
+  P.U.fill(0); acc = 0;
+  replanRoute();
+  plan();
+}
 
 function opts() {
   return { K: +$('samples').value, sigma: +$('sigma').value, lambda: 10 ** +$('lambda').value, rollout: backends[$('backend').value] };
 }
 
 function plan() {
-  stats = M.mppiStep(P, s, env, tr, opts());
+  if ($('astar').checked || recovering) {
+    if (!route) { stats = null; return false; }
+    target = M.routeTarget(s, route, env.trees);
+    if (!target) {
+      replanRoute();  // MPPI drifted outside the visible route corridor
+      target = M.routeTarget(s, route, env.trees);
+    }
+    if (!target) { stats = null; return false; }
+  }
+  stats = M.mppiStep(P, s, target ? { goal: target } : env, tr, opts());
   stats.plan = P.U.slice();     // keep the plan we fly, for drawing, before it shifts
   stats.from = { ...s };
+  return true;
 }
 function control() {
-  plan();
+  if (!plan()) return;
   M.applyAndShift(P, s);
   const out = M.outcome(s, env);
   if (out === 'crash') { crashes++; flash = 20; restart(); }
   else if (out === 'goal') { goals++; flash = -20; restart(); }
+  else if ($('watch').checked) watchProgress();
+}
+
+function watchProgress() {
+  trail.push(s.x, s.y);
+  if (trail.length > 402) trail.splice(0, 2);  // last ten simulated seconds
+  if ($('astar').checked || recovering) return;
+  if (M.isDwelling(trail, env.goal, +$('dwellTime').value, +$('dwellRadius').value, +$('dwellProgress').value)) {
+    recovering = true;
+    P.U.fill(0);
+    replanRoute();
+    plan();
+  }
 }
 
 function frame(t) {
   // Fixed 50 ms control rate so the sim runs in real time; at most one step per frame, so slow steps slow the sim instead of piling up.
-  if (last !== null && !paused) { acc += Math.min(t - last, M.DT * 1000); while (acc >= M.DT * 1000) { acc -= M.DT * 1000; control(); } }
+  if (last !== null && !paused) {
+    acc += Math.min(t - last, M.DT * 1000);
+    if (acc >= M.DT * 1000) { acc -= M.DT * 1000; control(); }
+  }
   last = t;
   draw();
   requestAnimationFrame(frame);
@@ -110,6 +188,15 @@ function draw() {
   for (const t of env.trees) {
     g.fillStyle = '#3d6b35'; g.beginPath(); g.arc(t.x * S, t.y * S, t.r * S, 0, 7); g.fill();
     g.fillStyle = '#5c8f4e'; g.beginPath(); g.arc(t.x * S - t.r * S * 0.25, t.y * S - t.r * S * 0.25, t.r * S * 0.5, 0, 7); g.fill();
+  }
+  if (trail.length >= 4) { g.strokeStyle = '#19776f'; g.lineWidth = 2; path(trail); }
+  if (route) {
+    g.save(); g.strokeStyle = '#813db0'; g.lineWidth = 2.5; g.setLineDash([7, 5]);
+    path(route.flatMap((p) => [p.x, p.y]));
+    g.restore();
+    if (target) {
+      g.fillStyle = '#813db0'; g.beginPath(); g.arc(target.x * S, target.y * S, 4, 0, 7); g.fill();
+    }
   }
   if (stats) {
     const { V, w, K } = P, n = M.T * 2, drawn = Math.min(+$('drawn').value, K);
@@ -150,13 +237,18 @@ function drawDrone() {
 }
 
 function showStats() {
+  for (const id of ['dwellTime', 'dwellRadius', 'dwellProgress']) $(id + 'V').textContent = $(id).value;
   const o = opts();
   $('lambdaV').textContent = o.lambda < 10 ? o.lambda.toPrecision(2) : o.lambda.toExponential(1);
   $('samplesV').textContent = o.K; $('sigmaV').textContent = o.sigma; $('drawnV').textContent = $('drawn').value;
-  if (!stats) return;
-  $('stats').textContent =
-    `goals ${goals}   crashes ${crashes}\n` +
-    `speed ${Math.hypot(s.vx, s.vy).toFixed(1)} m/s\n` +
+  const summary = `goals ${goals}   crashes ${crashes}\n` +
+    `speed ${Math.hypot(s.vx, s.vy).toFixed(1)} m/s\n`;
+  if (!stats) {
+    $('stats').textContent = summary + 'MPPI waiting for an A* route';
+    $('essfill').style.width = '0%';
+    return;
+  }
+  $('stats').textContent = summary +
     `best cost ${stats.cmin.toFixed(1)}\n` +
     `ESS ${stats.ess.toFixed(1)} of ${o.K}\n` +
     `time per iteration (${$('backend').value}):\n` +
@@ -168,15 +260,27 @@ function showStats() {
 
 cv.addEventListener('click', (e) => {
   const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / S, y = (e.clientY - r.top) / S;
-  if (e.shiftKey) { env.goal = { x, y }; return; }
-  const i = env.trees.findIndex((t) => Math.hypot(t.x - x, t.y - y) < t.r);
-  if (i >= 0) env.trees.splice(i, 1); else env.trees.push({ x, y, r: 0.6 });
-  tr = M.packTrees(env.trees);
+  if (e.shiftKey) env.goal = { x, y };
+  else {
+    const i = env.trees.findIndex((t) => Math.hypot(t.x - x, t.y - y) < t.r);
+    if (i >= 0) env.trees.splice(i, 1); else env.trees.push({ x, y, r: 0.6 });
+  }
+  refreshPlan();
 });
+$('astar').onchange = $('watch').onchange = refreshPlan;
+for (const id of ['lambda', 'samples', 'sigma']) $(id).oninput = plan;
+$('backend').onchange = plan;
 $('scenario').onchange = load;
 $('reset').onclick = restart;
 $('newForest').onclick = () => { forestSeed++; $('scenario').value = 'forest'; load(); };
-$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Play' : 'Pause'; };
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? 'Play' : 'Pause';
+  if (!paused && !route && ($('astar').checked || recovering)) {
+    replanRoute();
+    plan();
+  }
+};
 
 load();
 requestAnimationFrame(frame);

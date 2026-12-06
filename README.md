@@ -14,9 +14,9 @@ Open the live demo, or open `index.html` from a clone by double-clicking it. Tha
 To check the logic:
 
 ```sh
-npm install     # only needed for the WASM build tool (wabt)
+npm ci          # only needed for the WASM build tool (wabt)
 npm run build   # kernel.wat -> kernel.wasm.js (already built; rerun only if you edit kernel.wat)
-npm test        # 6 tests: low and tiny λ reach goal, middle λ splits left/right, huge λ crashes, forest, JS == WASM
+npm test        # MPPI behavior, A* routing, guided JS/WASM equivalence, and UI controls
 ```
 
 ## What you see
@@ -27,14 +27,27 @@ npm test        # 6 tests: low and tiny λ reach goal, middle λ splits left/rig
 | Green discs | Pillars (trees) |
 | Green ring | Goal |
 | Faint grey lines | Sampled futures. Darker means a bigger weight (more vote) |
-| Faint red lines | Sampled futures that hit a pillar or left the map |
+| Faint red lines | Red paths hit a pillar or leave the map. With A* enabled, they also include paths that enter a pillar’s 0.2 m clearance margin. |
 | Orange line | The single cheapest future |
 | Thick blue line | The new plan: the weighted average |
+| Dashed purple line / purple dot | Optional A* route / current MPPI waypoint target |
 | Red / green flash | Crash / goal reached. The drone then resets to the start |
 
-Controls: λ (log slider, 0.01 to 10⁷), samples K (100 to 20 000), noise σ, rollout backend (JS or WebAssembly), and how many futures to draw. Click to add or remove a pillar. Shift+click moves the goal.
+Controls: optional A* route guidance (off by default), λ (log slider, 0.01 to 10⁷), samples K (100 to 20 000), noise σ, rollout backend (JS or WebAssembly), and how many futures to draw. Click to add or remove a pillar. Shift+click moves the goal.
 
 The stats box shows the **effective sample size**, `ESS = 1 / Σ wₖ²`. It is the clearest single number for what λ does. ESS ≈ 1 means the best future wins. ESS ≈ K means every future gets an equal vote.
+
+## Optional A* route guidance
+
+Enable **A* route guidance** to plan a route **before** MPPI proceeds. The dashed purple line shows that route; the purple dot shows the current waypoint. MPPI targets the furthest waypoint it can see without crossing an inflated pillar, while arrival is still checked against the real goal.
+
+Enable **Watch flight path and recover if stuck** to draw the last ten simulated seconds in teal. With immediate A* guidance off, the watcher checks a sliding window of flight positions. A* starts when every position stays within the dwell radius of their mean and net progress toward the goal falls below the selected minimum. The defaults are 3 simulated seconds, a 0.5 m radius, and 0.25 m minimum progress. The Stuck detection sliders are always visible, so you can set them before enabling the watcher. The drone follows the purple route to the original goal. Resetting or editing the map starts a new observation.
+
+A* uses an eight-connected 0.25 m grid, a Euclidean heuristic, and deterministic tie breaking. Pillars are enlarged by the 0.3 m drone radius plus a 0.2 m tracking margin; the route stays at least 0.5 m inside the map. Every connection and smoothing shortcut is checked for swept clearance. MPPI uses the same extra pillar margin in this mode, on both JS and WASM backends. The rollout algorithm and packed memory layouts are unchanged.
+
+Toggling guidance, resetting, selecting a scenario, planting/removing a pillar, or moving the goal recomputes the route before planning, even while paused. If MPPI drifts out of sight of all remaining waypoints, the route is recomputed from its current position. If the endpoints are blocked or the grid cannot find a route with clearance, the simulation holds its state and shows **No route with clearance**. If you pause a held flight and press **Play**, A* retries from the current position. If the search still fails, the status identifies a clearance problem at the drone or goal, or a failure to connect them on the grid. Remove nearby pillars or reset if the drone lacks clearance. Shift+click to move a blocked goal. Open a wider passage if the grid cannot connect the two.
+
+**A* finds a geometric route, not a dynamically guaranteed flight.** High initial velocity, high λ, and insufficient sampling can still cause a crash. Grid resolution and clearance can also reject narrow passages. The original MPPI-only behavior and the λ measurements below use A* **off**. Tests cover guided flights through the pillar and forest seeds 1 and 7, with planner seeds 1 and 42 at λ = 1; they assert identical JS/WASM plans and states.
 
 ## The algorithm, step by step
 
@@ -129,7 +142,7 @@ When it would pay off: at about **K ≥ 20 000**, or if the noise moved onto the
 | File | What |
 |---|---|
 | `index.html` | Page, canvas drawing, controls. Loads the two scripts below. |
-| `mppi.js` | All MPPI logic: model, cost, sampling, weights, plan update, scenarios. Works in the browser and in Node. |
+| `mppi.js` | All MPPI logic plus A* routing and waypoint selection: model, cost, sampling, weights, plan update, scenarios. Works in the browser and in Node. |
 | `kernel.wat` | WebAssembly rollout + cost kernel (source). |
 | `kernel.wasm.js` | Generated: the assembled kernel as base64. |
 | `build-wasm.js` | Assembles `kernel.wat` → `kernel.wasm.js`. |
